@@ -14,23 +14,35 @@ function imagesEndpoint(env: Env): string {
   return `${CONFIG.CLOUDFLARE_API_BASE}/accounts/${env.ACCOUNT_ID}/images/v1`;
 }
 
-export async function isImageMissing(env: Env, id: string): Promise<boolean> {
+type ImageState = 'present' | 'missing' | 'unknown';
+
+async function imageState(env: Env, id: string): Promise<ImageState> {
   const response = await fetch(`${imagesEndpoint(env)}/${encodeURIComponent(id)}`, {
     redirect: 'error',
     headers: { Authorization: `Bearer ${env.API_TOKEN}` },
   });
 
-  if (response.ok) {
-    await response.body?.cancel();
-    return false;
-  }
-  if (response.status !== 404) {
+  if (response.status !== 404 && !response.ok) {
     throw new CloudflareApiError('Failed to check whether the image exists', response.status, await response.text());
   }
 
-  const result = await response.json<{ success?: unknown; errors?: unknown }>().catch(() => null);
-  return result?.success === false && Array.isArray(result.errors) &&
-    result.errors.some((error) => error?.code === IMAGE_NOT_FOUND_CODE);
+  const result = await response.json<{
+    success?: unknown;
+    result?: { id?: unknown };
+    errors?: unknown;
+  }>().catch(() => null);
+  if (response.ok && result?.success === true && result.result?.id === id) {
+    return 'present';
+  }
+  if (response.status === 404 && result?.success === false && Array.isArray(result.errors) &&
+      result.errors.some((error) => error?.code === IMAGE_NOT_FOUND_CODE)) {
+    return 'missing';
+  }
+  return 'unknown';
+}
+
+export async function isImageMissing(env: Env, id: string): Promise<boolean> {
+  return await imageState(env, id) === 'missing';
 }
 
 export async function uploadToCloudflareImages(env: Env, sourceUrl: string, id: string): Promise<void> {
@@ -46,7 +58,12 @@ export async function uploadToCloudflareImages(env: Env, sourceUrl: string, id: 
   });
 
   if (!response.ok) {
-    throw new CloudflareApiError('Failed to upload image', response.status, await response.text());
+    const uploadError = new CloudflareApiError('Failed to upload image', response.status, await response.text());
+    // Both requests can observe absence before either upload completes.
+    if (response.status === 409 && await imageState(env, id) === 'present') {
+      return;
+    }
+    throw uploadError;
   }
   await response.body?.cancel();
 }
