@@ -2,6 +2,7 @@ import { Env, ParsedImageUrl } from './types';
 import { RateLimiter } from './rateLimiter';
 import { CONFIG } from './config';
 import { cacheStrategy } from './cacheStrategy';
+import { activeVariantPrefix, purgeCachedVariants } from './imageCache';
 import { CloudflareApiError, isImageMissing, uploadToCloudflareImages } from './cloudflareImages';
 
 // These Cloudflare Images v1 routes share the image-details URL namespace.
@@ -90,11 +91,6 @@ function appendImagePath(base: string, path: string): string {
   return url.href;
 }
 
-function imageCachePrefix(prefix: string, id: string): string {
-  // Entries from older Workers may contain unmodified uploads under any variant key.
-  return `${prefix}/v2/${id}/`;
-}
-
 /**
  * Handles an image request.
  * @param {Request} request - The incoming request.
@@ -124,8 +120,6 @@ export async function handleImageRequest(request: Request, env: Env): Promise<Re
   }
 
   
-  const cacheKey = `${imageCachePrefix(env.CACHE_KEY_PREFIX, id)}${variant}`;
-
   try {
     if(env.RATELIMIT_ENABLED) {
       if (!await RateLimiter.allowRequest(request, env)) {
@@ -133,7 +127,9 @@ export async function handleImageRequest(request: Request, env: Env): Promise<Re
       }
     }
 
-    const cachedImage = await cacheStrategy.get(bucket, cacheKey);
+    const prefix = await activeVariantPrefix(bucket, env.CACHE_KEY_PREFIX, id);
+    const cacheKey = prefix ? prefix + variant : null;
+    const cachedImage = cacheKey ? await cacheStrategy.get(bucket, cacheKey) : null;
     if (cachedImage) {
       return createImageResponse(cachedImage, true);
     }
@@ -141,7 +137,9 @@ export async function handleImageRequest(request: Request, env: Env): Promise<Re
     const imageResponse = await fetch(`${CONFIG.IMAGE_DELIVERY_URL}/${env.ACCOUNT_HASH}/${id}/${variant}`);
 
     if (imageResponse.ok) {
-      await cacheStrategy.set(bucket, cacheKey, imageResponse.clone());
+      if (cacheKey) {
+        await cacheStrategy.set(bucket, cacheKey, imageResponse.clone());
+      }
       return createImageResponse(imageResponse, false);
     }
 
@@ -217,14 +215,14 @@ async function purgeTokenMatches(request: Request, secret: string): Promise<bool
 }
 
 /**
- * Deletes every cached R2 variant of an image, so the next GET fetches the
- * variant from Cloudflare Images again instead of serving a year-old R2 copy.
+ * Invalidates the cached R2 variants of an image, so the next GET fetches the
+ * variant from Cloudflare Images again.
  * It clears only the R2 cache: call it after the image in Cloudflare Images has
  * been replaced. It does not read the source, so a changed source file alone
  * is not picked up.
  * @param {Request} request - The incoming DELETE request.
  * @param {Env} env - The environment variables.
- * @returns {Promise<Response>} 200 once every variant under the image id is gone.
+ * @returns {Promise<Response>} 200 once the active variants have been invalidated and their cleanup has run.
  */
 export async function handleDeleteRequest(request: Request, env: Env): Promise<Response> {
   if (!env.CACHE_PURGE_TOKEN) {
@@ -244,23 +242,11 @@ export async function handleDeleteRequest(request: Request, env: Env): Promise<R
     return new Response('Invalid image URL', { status: 400 });
   }
 
-  // Use the same namespace as GET. The trailing slash isolates the image ID.
-  const prefix = imageCachePrefix(env.CACHE_KEY_PREFIX, parsedImage.id);
-
   try {
-    let cursor: string | undefined;
-    do {
-      const listed = await env.R2_IMAGES_BUCKET.list({ prefix, cursor });
-      const keys = listed.objects.map((object) => object.key);
-      if (keys.length > 0) {
-        await env.R2_IMAGES_BUCKET.delete(keys);
-      }
-      cursor = listed.truncated ? listed.cursor : undefined;
-    } while (cursor);
-
+    await purgeCachedVariants(env.R2_IMAGES_BUCKET, env.CACHE_KEY_PREFIX, parsedImage.id);
     return new Response('All variants deleted successfully', { status: 200 });
   } catch (error) {
-    console.error('Error deleting variants:', { prefix, error });
+    console.error('Error deleting variants:', { imageId: parsedImage.id, cachePrefix: env.CACHE_KEY_PREFIX, error });
     return new Response('Internal Server Error', { status: 500 });
   }
 }

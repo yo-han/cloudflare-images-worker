@@ -70,6 +70,7 @@ describe('handleImageRequest', () => {
   beforeEach(() => {
     mockEnv = {
       R2_IMAGES_BUCKET: {
+        head: jest.fn().mockResolvedValue(null),
         get: jest.fn().mockResolvedValue(null),
         put: jest.fn(),
       } as unknown as R2Bucket,
@@ -123,6 +124,28 @@ describe('handleImageRequest', () => {
       expect(response.headers.get(name)).toBe(value);
     }
     expect(fetchMock()).not.toHaveBeenCalled();
+  });
+
+  it.each(['unavailable', 'invalid'])('bypasses R2 when the image cache generation is %s', async (state) => {
+    const head = mockEnv.R2_IMAGES_BUCKET.head as jest.Mock;
+    if (state === 'unavailable') {
+      head.mockRejectedValueOnce(new Error('R2 metadata unavailable'));
+    } else {
+      head.mockResolvedValueOnce({ customMetadata: { generation: 'invalid' } });
+    }
+    routeFetch({ variantOk: true });
+
+    const response = await worker.fetch(new Request('https://worker.dev/ridge.png'), mockEnv);
+
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe(VARIANT_BYTES);
+    expect(response.headers.get('x-r2-cache')).toBe('MISS');
+    expect(mockEnv.R2_IMAGES_BUCKET.get).not.toHaveBeenCalled();
+    expect(mockEnv.R2_IMAGES_BUCKET.put).not.toHaveBeenCalled();
+    expect(console.error).toHaveBeenCalledWith(
+      'Error reading image cache generation:',
+      expect.objectContaining({ imageId: 'ridge', cachePrefix: CACHE_KEY_PREFIX })
+    );
   });
 
   it('should attempt to fetch from cache first', async () => {
@@ -520,6 +543,18 @@ describe('handleImageRequest', () => {
     beforeEach(() => {
       mockEnv.CACHE_PURGE_TOKEN = cachePurgeToken;
       Object.assign(mockEnv.R2_IMAGES_BUCKET, { list: jest.fn(), delete: jest.fn() });
+      const markers = new Map<string, Record<string, string>>();
+      (mockEnv.R2_IMAGES_BUCKET.head as jest.Mock).mockImplementation(async (key: string) => {
+        const customMetadata = markers.get(key);
+        return customMetadata ? { customMetadata } : null;
+      });
+      (mockEnv.R2_IMAGES_BUCKET.put as jest.Mock).mockImplementation(async (
+        key: string, _value: unknown, options?: R2PutOptions,
+      ) => {
+        if (options?.customMetadata?.generation) {
+          markers.set(key, options.customMetadata);
+        }
+      });
     });
 
     it('answers /robots.txt with an empty 200', async () => {
@@ -553,6 +588,8 @@ describe('handleImageRequest', () => {
 
       expect(response.status).toBe(401);
       expect(response.headers.get('WWW-Authenticate')).toBe('Bearer');
+      expect(mockEnv.R2_IMAGES_BUCKET.head).not.toHaveBeenCalled();
+      expect(mockEnv.R2_IMAGES_BUCKET.put).not.toHaveBeenCalled();
       expect(bucket().list).not.toHaveBeenCalled();
       expect(bucket().delete).not.toHaveBeenCalled();
     });
@@ -604,6 +641,80 @@ describe('handleImageRequest', () => {
       expect(bucket().delete).not.toHaveBeenCalled();
     });
 
+    it('can clean up retired variants on retry after R2 fails to delete them', async () => {
+      const oldKey = `${CACHE_KEY_PREFIX}/v2/ridge/2048x0`;
+      bucket().list.mockImplementation(async ({ prefix }) => ({
+        objects: oldKey.startsWith(prefix) ? [{ key: oldKey }] : [],
+        truncated: false,
+      }));
+      bucket().delete.mockRejectedValueOnce(new Error('R2 delete unavailable'));
+
+      expect((await purge('/ridge.png')).status).toBe(500);
+      expect((await purge('/ridge.png')).status).toBe(200);
+      expect(bucket().delete.mock.calls).toEqual([[[oldKey]], [[oldKey]]]);
+    });
+
+    it('keeps variants filled after a concurrent purge published a newer generation', async () => {
+      const activeGeneration = '8c8fdb07-6ef7-4af4-9c51-80356610c506';
+      const previousGeneration = '82e71315-d19f-4225-b0a2-88fa6ae2cc05';
+      const prefix = `${CACHE_KEY_PREFIX}/v2/ridge/`;
+      const activeKey = `${prefix}${activeGeneration}/2048x0`;
+      const retiredKey = `${prefix}${previousGeneration}/2048x0`;
+      bucket().list.mockImplementationOnce(async () => {
+        (mockEnv.R2_IMAGES_BUCKET.head as jest.Mock).mockResolvedValueOnce({
+          customMetadata: { generation: activeGeneration },
+        });
+        return { objects: [{ key: retiredKey }, { key: activeKey }], truncated: false };
+      });
+
+      expect((await purge('/ridge.png')).status).toBe(200);
+      expect(bucket().delete.mock.calls).toEqual([[[retiredKey]]]);
+    });
+
+    it('does not serve a cache fill that finishes after a successful purge', async () => {
+      const objects = new Map<string, { body: string; customMetadata?: Record<string, string> }>();
+      Object.assign(mockEnv.R2_IMAGES_BUCKET, {
+        head: jest.fn(async (key: string) => objects.get(key) ?? null),
+        get: jest.fn(async (key: string) => {
+          const value = objects.get(key);
+          return value ? { ...value, uploaded: new Date(), writeHttpMetadata() {} } : null;
+        }),
+        put: jest.fn(async (key: string, value: ArrayBuffer | string, options?: R2PutOptions) => {
+          const body = typeof value === 'string' ? value : new TextDecoder().decode(value);
+          objects.set(key, { body, customMetadata: options?.customMetadata });
+          return { key };
+        }),
+        list: jest.fn().mockResolvedValue({ objects: [], truncated: false }),
+      });
+
+      let finishDelivery!: (response: Response) => void;
+      const oldVariant = new Promise<Response>((resolve) => { finishDelivery = resolve; });
+      let signalStart!: () => void;
+      const deliveryStarted = new Promise<void>((resolve) => { signalStart = resolve; });
+      fetchMock().mockImplementationOnce(() => {
+        signalStart();
+        return oldVariant;
+      }).mockResolvedValueOnce(new Response('new variant'));
+
+      const request = () => new Request('https://worker.dev/ridge.png');
+      const pending = workerFetch(request());
+      await deliveryStarted;
+      try {
+        expect((await purge('/ridge.png')).status).toBe(200);
+      } finally {
+        finishDelivery(new Response('old variant'));
+        await pending;
+      }
+
+      const refreshed = await workerFetch(request());
+      expect(await refreshed.text()).toBe('new variant');
+      expect(refreshed.headers.get('x-r2-cache')).toBe('MISS');
+      const cached = await workerFetch(request());
+      expect(await cached.text()).toBe('new variant');
+      expect(cached.headers.get('x-r2-cache')).toBe('HIT');
+      expect(fetchMock()).toHaveBeenCalledTimes(2);
+    });
+
     it('purges a nested path without touching its former flattened cache prefix', async () => {
       routeFetch({ variantOk: true });
       const response = await workerFetch(new Request('https://worker.dev/north/ridge-200x150.png'));
@@ -651,7 +762,7 @@ describe('handleImageRequest', () => {
       expect(bucket().list).not.toHaveBeenCalled();
     });
 
-    it('returns 500 and logs the prefix when R2 fails during a DELETE', async () => {
+    it('returns 500 and logs the image and cache prefix when R2 fails during a DELETE', async () => {
       bucket().list.mockRejectedValueOnce(new Error('R2 unavailable'));
 
       const response = await purge('/hill-view.png');
@@ -659,7 +770,7 @@ describe('handleImageRequest', () => {
       expect(response.status).toBe(500);
       expect(console.error).toHaveBeenCalledWith(
         'Error deleting variants:',
-        expect.objectContaining({ prefix: `${CACHE_KEY_PREFIX}/v2/hill-view/` })
+        expect.objectContaining({ imageId: 'hill-view', cachePrefix: CACHE_KEY_PREFIX })
       );
     });
 
