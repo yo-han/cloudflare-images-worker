@@ -267,12 +267,49 @@ describe('handleImageRequest', () => {
 
     routeFetch({ variantOk: true });
     fetchMock().mockClear();
-    // Model the public route stripping its configured prefix and decoding unreserved characters.
-    location.pathname = decodeURI(location.pathname.slice('/images'.length));
+    // Cloudflare can decode unreserved characters while retaining the public prefix.
+    location.pathname = decodeURI(location.pathname);
     const redirected = await worker.fetch(new Request(location), mockEnv);
 
     expect(redirected.status).toBe(200);
     expect(fetchedUrls()).toEqual([originalVariantUrl]);
+  });
+
+  it('keeps the redirect prefix single for a request already on the public URL', async () => {
+    mockEnv.LIVE_PUBLIC_DOMAIN = 'https://mock-public.com/%69mages/';
+    routeFetch({ variantOk: false, uploadOk: true });
+
+    const response = await worker.fetch(new Request('https://mock-public.com/images/ridge.png'), mockEnv);
+
+    expect(response.status).toBe(302);
+    expect(new URL(decodeURI(response.headers.get('Location')!)).pathname).toBe('/images/ridge.png');
+    expect(fetchedUrls()[0]).toBe(variantUrl('ridge', '2048x0'));
+    const form = fetchMock().mock.calls[2][1].body as FormData;
+    expect(form.get('url')).toBe('https://mock-source.com/ridge.png');
+  });
+
+  it('only strips the public mount from requests below it', async () => {
+    mockEnv.LIVE_PUBLIC_DOMAIN = 'https://mock-public.com/ridge.png';
+    routeFetch({ variantOk: true });
+
+    const response = await worker.fetch(new Request(mockEnv.LIVE_PUBLIC_DOMAIN), mockEnv);
+
+    expect(response.status).toBe(200);
+    expect(fetchedUrls()).toEqual([variantUrl('ridge', '2048x0')]);
+  });
+
+  it('stops before uploading if a direct deployment uses an invalid public mount', async () => {
+    mockEnv.LIVE_PUBLIC_DOMAIN = 'https://mock-public.com/a%2Fb/';
+    routeFetch({ variantOk: false, uploadOk: true });
+
+    const response = await worker.fetch(new Request('https://worker.dev/ridge.png'), mockEnv);
+
+    expect(response.status).toBe(500);
+    expect(fetchMock()).toHaveBeenCalledTimes(2);
+    expect(console.error).toHaveBeenCalledWith(
+      'Error processing request:',
+      expect.objectContaining({ message: 'LIVE_PUBLIC_DOMAIN has an invalid public path prefix' })
+    );
   });
 
   it.each(['/north%2Fridge.png', '/north%5Cridge.png', '/bad%zz.png'])(
@@ -628,6 +665,29 @@ describe('handleImageRequest', () => {
       expect(bucket().list).toHaveBeenCalledWith({ prefix: nestedPrefix, delimiter: '/' });
       expect(nestedPrefix).not.toBe(`${CACHE_KEY_PREFIX}/v2/north-ridge/`);
       expect(bucket().delete).toHaveBeenCalledWith([writtenKey]);
+    });
+
+    it('purges the same cache entry on the public path and leaves that path intact on other hosts', async () => {
+      mockEnv.LIVE_PUBLIC_DOMAIN = 'https://mock-public.com/images';
+      routeFetch({ variantOk: true });
+      await workerFetch(new Request('https://worker.dev/images/ridge.png'));
+      await workerFetch(new Request('https://mock-public.com/images/ridge.png'));
+      await workerFetch(new Request('https://mock-public.com/images-old/ridge.png'));
+
+      expect(fetchedUrls()[1]).toBe(variantUrl('ridge', '2048x0'));
+      expect(fetchedUrls()[0]).not.toBe(fetchedUrls()[1]);
+      expect(fetchedUrls()[2]).not.toBe(fetchedUrls()[1]);
+      const key = `${CACHE_KEY_PREFIX}/v2/ridge/2048x0`;
+      bucket().list.mockResolvedValueOnce({ objects: [{ key }], truncated: false });
+
+      const response = await workerFetch(new Request('https://mock-public.com/images/ridge.png', {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${cachePurgeToken}` },
+      }));
+
+      expect(response.status).toBe(200);
+      expect(bucket().list).toHaveBeenCalledWith(expect.objectContaining({ prefix: `${CACHE_KEY_PREFIX}/v2/ridge/` }));
+      expect(bucket().delete).toHaveBeenCalledWith([key]);
     });
 
     it('rejects a DELETE without a parsable image URL', async () => {
