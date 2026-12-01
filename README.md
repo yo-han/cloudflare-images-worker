@@ -172,6 +172,8 @@ https://cdn.example.com/id-400x300.extension
 - `DELETE /<id>.<ext>` switches that image to a new cache generation and removes variants found in inactive generations. New requests use only the active generation, even if an earlier GET finishes writing after the purge. If cleanup fails, another DELETE can remove the remaining objects. Use purge after the image in Cloudflare Images has been replaced or its variants changed. While Cloudflare Images still holds the image, a GET does not read `LIVE_SOURCE_URL`, so a changed source file is not picked up by a purge alone.
 - `GET /robots.txt` returns an empty 200.
 
+Other methods on `/robots.txt` return 405 with `Allow: GET`.
+
 **Upgrading the image cache:** The Worker reads and purges the `v2` namespace only. Older
 cache objects may contain original uploads with metadata even under numeric variant keys.
 The first request for each variant after upgrading fetches it from Cloudflare Images and
