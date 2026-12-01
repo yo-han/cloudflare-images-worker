@@ -35,7 +35,7 @@ it('renders local config before invoking Wrangler dev with the supplied argument
 
     expect(result.error).toBeUndefined();
     expect(result.status).toBe(0);
-    expect(result.stdout).toMatch(/wrangler dev \[script\]/);
+    expect(result.stdout).toMatch(/wrangler\.toml has been updated[\s\S]*wrangler dev \[script\]/);
     expect(fs.readFileSync(path.join(temp, 'wrangler.toml'), 'utf8')).toContain('name = "local-dev-regression"');
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });

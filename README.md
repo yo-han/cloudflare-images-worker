@@ -68,9 +68,11 @@ Before you begin, ensure you have met the following requirements:
 
 3. (Optional) Manually edit the `.env` file to adjust any settings.
 
-4. In Cloudflare Images, create a variant named `2048x0` and set **Metadata** to
-   **None**. The Worker uses that name for URLs without dimensions. Set metadata
-   to **None** on any other variants served by this Worker as well.
+4. In Cloudflare Images, create a variant named `2048x0` and choose **Strip all
+   metadata** in the **Metadata** dropdown (`metadata: none` in the API).
+   The Worker uses that name for URLs without dimensions. Use the same metadata
+   setting for any other variants served by this Worker.
+   [Cloudflare variant settings](https://developers.cloudflare.com/images/optimization/hosted-images/create-variants/#metadata-options)
 
 Rate limiting is optional. To enable it, set `RATELIMIT_ENABLED=true` and
 `RATE_LIMIT_NAMESPACE_ID` to a positive integer unique within your Cloudflare
