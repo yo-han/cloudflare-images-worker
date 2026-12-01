@@ -196,11 +196,12 @@ versions; verify `npm audit`, `npm test -- --runInBand`, and
 `npm run test:coverage -- --runInBand` when updating them. These packages are
 development tools and are not bundled into the Worker.
 
-Run the native TypeScript 7 type check and the Jest suite before committing:
+Run the TypeScript, Jest and cache-warmer checks before committing:
 
 ```sh
 npm run typecheck
 npm test
+python3 -B -m unittest discover -s tests
 ```
 
 The compiler setup follows the [ts-jest TypeScript 7 guide](https://kulshekhar.github.io/ts-jest/docs/next/guides/typescript-7): `@typescript/native` aliases TypeScript 7 and provides `tsc`, while `typescript` aliases `@typescript/typescript6` to supply the JavaScript compiler API required by ts-jest. `npx tsc6` runs that compatibility compiler explicitly. Jest transforms use isolated modules; `npm run typecheck` is the authoritative project type check.

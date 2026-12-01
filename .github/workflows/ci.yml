@@ -31,6 +31,9 @@ jobs:
       - name: Run tests
         run: npm test -- --runInBand
 
+      - name: Run cache warmer tests
+        run: python3 -B -m unittest discover -s tests
+
       - name: Check types
         run: npm run typecheck
 

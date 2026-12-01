@@ -7,14 +7,27 @@ def read_json_file(file_path):
         return json.load(file)
 
 def curl_request(url):
+    if not isinstance(url, str):
+        return "Error: expected a URL string"
+
     try:
-        # Using GET request instead of HEAD, and following redirects
-        result = subprocess.run(['curl', '-s', '-S', '-L', '-o', '/dev/null', '-w', '%{http_code}', url], capture_output=True, text=True)
+        # Use GET to populate the cache and follow redirects after a source upload.
+        result = subprocess.run(
+            [
+                'curl', '-s', '-S', '-L',
+                '--connect-timeout', '5', '--max-time', '30',
+                '-o', '/dev/null', '-w', '%{http_code}', '--', url,
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
         status_code = result.stdout.strip()
         return f"Status Code: {status_code}"
     except subprocess.CalledProcessError as e:
-        return f"Curl Error: {e.stderr.strip()}"
-    except Exception as e:
+        detail = (e.stderr or '').strip() or f"exit code {e.returncode}"
+        return f"Curl Error: {detail}"
+    except (OSError, ValueError) as e:
         return f"Error: {str(e)}"
 
 def main():
