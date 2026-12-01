@@ -22,12 +22,12 @@
   "author": "cloudflare-images-worker@johankuijt.com",
   "license": "MIT",
   "devDependencies": {
-    "@cloudflare/workers-types": "^5.20260911.1",
+    "@cloudflare/workers-types": "^5.20261129.1",
     "@types/jest": "^30.0.0",
     "dotenv": "^17.3.1",
     "jest": "^30.3.0",
     "ts-jest": "^29.4.6",
     "typescript": "^5.9.3",
-    "wrangler": "^4.78.0"
+    "wrangler": "^4.169.1"
   }
 }
