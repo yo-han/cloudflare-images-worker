@@ -63,18 +63,17 @@ function writeEnvFile() {
   console.log('.env file has been created successfully.');
 }
 
-function updateWranglerToml() {
-  const tomlPath = path.join(__dirname, 'wrangler.toml');
-  const template = fs.readFileSync(`${tomlPath}.tpl`, 'utf8');
-  fs.writeFileSync(tomlPath, renderWranglerToml(template, envValues));
-  console.log('wrangler.toml has been updated successfully.');
-}
-
 async function init() {
   console.log('Welcome to the Cloudflare Worker configuration setup!');
   await askQuestions();
+
+  const tomlPath = path.join(__dirname, 'wrangler.toml');
+  const template = fs.readFileSync(`${tomlPath}.tpl`, 'utf8');
+  const toml = renderWranglerToml(template, envValues);
+
   writeEnvFile();
-  updateWranglerToml();
+  fs.writeFileSync(tomlPath, toml);
+  console.log('wrangler.toml has been updated successfully.');
   console.log('Configuration complete. You can now build and deploy your worker.');
   console.log('Set the Cloudflare API token as a Worker secret: npx wrangler secret put API_TOKEN (see the README when upgrading from a plain variable)');
   rl.close();
