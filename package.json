@@ -23,13 +23,13 @@
   "author": "cloudflare-images-worker@johankuijt.com",
   "license": "MIT",
   "devDependencies": {
-    "@cloudflare/workers-types": "^4.20260302.0",
+    "@cloudflare/workers-types": "^5.20261129.1",
     "@types/jest": "^30.0.0",
     "@typescript/native": "npm:typescript@^7.0.2",
-    "dotenv": "^17.3.1",
+    "dotenv": "^17.4.2",
     "jest": "^30.3.0",
     "ts-jest": "^29.4.15",
     "typescript": "npm:@typescript/typescript6@^6.0.2",
-    "wrangler": "^4.78.0"
+    "wrangler": "^4.169.1"
   }
 }
