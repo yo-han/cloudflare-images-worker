@@ -44,14 +44,19 @@ function canonicalImagePath(path: string): string | null {
 }
 
 async function parseImageUrl(pathname: string): Promise<ParsedImageUrl | null> {
-  const match = /^\/(.+?)(?:-(\d+)x(\d+))?\.([^./]+)$/.exec(pathname);
+  const path = canonicalImagePath(pathname.slice(1));
+  if (!path) {
+    return null;
+  }
+
+  // Cloudflare can decode unreserved characters before routing a request.
+  const match = /^(.+?)(?:-(\d+)x(\d+))?\.([^./]+)$/.exec(path);
   if (!match) {
     return null;
   }
 
-  const [, path, width, height, extension] = match;
-  const originalPath = canonicalImagePath(path);
-  if (!originalPath) {
+  const [, originalPath, width, height, extension] = match;
+  if (/(?:^|\/)\.{0,2}$/.test(originalPath)) {
     return null;
   }
 
@@ -69,8 +74,13 @@ async function parseImageUrl(pathname: string): Promise<ParsedImageUrl | null> {
     originalPath,
     extension,
     variant: width && height ? `${width}x${height}` : CONFIG.SIZELESS_VARIANT,
-    sizeless: !width || !height,
   };
+}
+
+function appendImagePath(base: string, path: string): string {
+  const url = new URL(base);
+  url.pathname = `${url.pathname.replace(/\/+$/, '')}/${path}`;
+  return url.href;
 }
 
 function imageCachePrefix(prefix: string, id: string): string {
@@ -97,7 +107,7 @@ export async function handleImageRequest(request: Request, env: Env): Promise<Re
     return new Response('Invalid image URL', { status: 400 });
   }
 
-  const { id, originalPath: image_path, extension, variant, sizeless } = parsedImage;
+  const { id, originalPath, extension, variant } = parsedImage;
 
   // Case-insensitive: stored extensions keep their upload case (`JPG`). Only the
   // check lowercases; the source URL and redirect keep the case as requested.
@@ -130,12 +140,11 @@ export async function handleImageRequest(request: Request, env: Env): Promise<Re
     // No fallback to the original upload (`/images/v1/<id>/blob`) on a failed
     // variant: it returns the uploaded bytes unmodified.
     if (env.UPLOAD_FROM_SOURCE) {
-      const sourceUrl = `${env.LIVE_SOURCE_URL}/${image_path}.${extension}`;
+      const sourceUrl = appendImagePath(env.LIVE_SOURCE_URL, `${originalPath}.${extension}`);
       const uploadResponse = await uploadToCloudflareImages(env, sourceUrl, id);
 
       if (uploadResponse.ok) {
-        const postfix = sizeless ? '' : `-${variant}`;
-        return Response.redirect(`${env.LIVE_PUBLIC_DOMAIN}/${image_path}${postfix}.${extension}`, 302);
+        return Response.redirect(appendImagePath(env.LIVE_PUBLIC_DOMAIN, url.pathname.slice(1)), 302);
       } else {
         throw new CloudflareApiError('Failed to fetch and upload image', uploadResponse.status, await uploadResponse.text());
       }

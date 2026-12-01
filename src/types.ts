@@ -116,6 +116,4 @@ export interface ParsedImageUrl {
   originalPath: string;
   extension: string;
   variant: string;
-  /** True when the URL had no `-WxH` suffix; `variant` is then CONFIG.SIZELESS_VARIANT. */
-  sizeless: boolean;
 }

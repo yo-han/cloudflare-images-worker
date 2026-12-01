@@ -142,6 +142,33 @@ describe('handleImageRequest', () => {
     expect(fetchedUrls()[0]).toBe(variantUrl(String(form.get('id')), '2048x0'));
   });
 
+  it.each([
+    ['/north/ridge%2D200x150.png', 'ridge.png'],
+    ['/north/ridge-200x150-2048x0.png', 'ridge-200x150.png'],
+  ])('keeps the same image and variant after an upload redirect for %s', async (path, file) => {
+    routeFetch({ variantOk: false, uploadOk: true });
+    mockEnv.LIVE_SOURCE_URL = 'https://mock-source.com/assets/';
+    mockEnv.LIVE_PUBLIC_DOMAIN = 'https://mock-public.com/images/';
+
+    const response = await worker.fetch(new Request(`https://worker.dev${path}`), mockEnv);
+
+    expect(response.status).toBe(302);
+    const location = new URL(response.headers.get('Location')!);
+    expect(location.pathname).toBe(`/images${path}`);
+    const originalVariantUrl = fetchedUrls()[0];
+    const upload = fetchMock().mock.calls.find(([, options]) => options?.method === 'POST');
+    expect((upload?.[1].body as FormData).get('url')).toBe(`https://mock-source.com/assets/north/${file}`);
+
+    routeFetch({ variantOk: true });
+    fetchMock().mockClear();
+    // Model the public route stripping its configured prefix and decoding unreserved characters.
+    location.pathname = decodeURI(location.pathname.slice('/images'.length));
+    const redirected = await worker.fetch(new Request(location), mockEnv);
+
+    expect(redirected.status).toBe(200);
+    expect(fetchedUrls()).toEqual([originalVariantUrl]);
+  });
+
   it.each(['/north%2Fridge.png', '/north%5Cridge.png', '/bad%zz.png'])(
     'rejects ambiguous or malformed path %s without accessing upstream services',
     async (path) => {

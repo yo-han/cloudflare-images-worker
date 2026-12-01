@@ -111,13 +111,18 @@ is the path stem without a leading slash, extension or variant suffix. Each
 segment is percent-encoded separately. GET and purge use the same ID. As before,
 the extension identifies the source format and is not part of the Images ID.
 
+The final `-WxH` suffix is reserved for variants, including when its characters
+are percent-encoded. For a literal filename such as `ridge-200x150.png`, append
+an explicit variant, for example `ridge-200x150-2048x0.png`.
+
 For an existing image with an ID produced by flattening a nested path or
 replacing punctuation, re-import it under the new ID. If source uploads are
 enabled and the file is available at its original path, the Worker can populate
 the new ID on demand. The Worker does not fall back to the ambiguous legacy ID.
 If a previously flattened ID also belongs to a simple path, verify the existing
-Cloudflare Images object for that simple path and purge its cached variants after
-replacing any incorrect object.
+Cloudflare Images object for that simple path and replace it if needed. Purge
+its cached variants even if the upstream object is correct, since an older Worker
+could have cached the other path's bytes under that same ID.
 
 To compute a custom ID for a decoded path stem such as `north/ridge`:
 
