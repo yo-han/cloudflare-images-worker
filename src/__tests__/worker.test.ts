@@ -88,6 +88,35 @@ describe('handleImageRequest', () => {
     expect(await response.text()).toBe('Invalid image URL');
   });
 
+  it('preserves R2 HTTP metadata when serving a cached image', async () => {
+    const headers = {
+      'Content-Type': 'image/png',
+      'Cache-Control': 'max-age=300',
+      'Content-Disposition': 'inline',
+      'Content-Language': 'nl',
+      Expires: 'Tue, 01 Jan 2030 00:00:00 GMT',
+    };
+    (mockEnv.R2_IMAGES_BUCKET.get as jest.Mock).mockResolvedValue({
+      body: 'cached image',
+      uploaded: new Date(),
+      httpMetadata: { contentType: 'image/png', cacheControl: 'max-age=300' },
+      writeHttpMetadata(target: Headers) {
+        for (const [name, value] of Object.entries(headers)) {
+          target.set(name, value);
+        }
+      },
+    });
+
+    const response = await worker.fetch(new Request('https://worker.dev/cached.png'), mockEnv);
+
+    expect(response.headers.get('x-r2-cache')).toBe('HIT');
+    expect(await response.text()).toBe('cached image');
+    for (const [name, value] of Object.entries(headers)) {
+      expect(response.headers.get(name)).toBe(value);
+    }
+    expect(fetchMock()).not.toHaveBeenCalled();
+  });
+
   it('should attempt to fetch from cache first', async () => {
     await handleImageRequest(mockRequest, mockEnv);
     expect(mockEnv.R2_IMAGES_BUCKET.get).toHaveBeenCalled();
@@ -113,6 +142,71 @@ describe('handleImageRequest', () => {
     expect(r2Keys('get')).toEqual([`${CACHE_KEY_PREFIX}/v2/mountain-view-1001/200x150`]);
     expect(r2Keys('put')).toEqual([`${CACHE_KEY_PREFIX}/v2/mountain-view-1001/200x150`]);
   });
+
+  it('keeps a nested path separate from its former flattened ID', async () => {
+    routeFetch({ variantOk: true });
+
+    for (const path of ['/north/ridge-200x150.png', '/north-ridge-200x150.png']) {
+      const response = await worker.fetch(new Request(`https://worker.dev${path}`), mockEnv);
+      expect(response.status).toBe(200);
+      await response.text();
+    }
+
+    expect(fetchedUrls()[1]).toBe(variantUrl('north-ridge', '200x150'));
+    expect(fetchedUrls()[0]).not.toBe(fetchedUrls()[1]);
+    expect(new Set(r2Keys('put')).size).toBe(2);
+  });
+
+  it('uses the same custom ID for delivery and upload and preserves the encoded source path', async () => {
+    routeFetch({ variantOk: false, uploadOk: true });
+
+    const response = await worker.fetch(new Request('https://worker.dev/north/caf%C3%A9%20ridge.PNG'), mockEnv);
+
+    expect(response.status).toBe(302);
+    expect(response.headers.get('Location')).toBe('https://mock-public.com/north/caf%C3%A9%20ridge.PNG');
+    const upload = fetchMock().mock.calls.find(([, options]) => options?.method === 'POST');
+    const form = upload?.[1].body as FormData;
+    expect(form.get('url')).toBe('https://mock-source.com/north/caf%C3%A9%20ridge.PNG');
+    expect(form.get('id')).toBe('~p_F0Jomi3_Cy-ET-hW3Ml2F8_4S1Q');
+    expect(fetchedUrls()[0]).toBe(variantUrl(String(form.get('id')), '2048x0'));
+  });
+
+  it.each([
+    ['/north/ridge%2D200x150.png', 'ridge.png'],
+    ['/north/ridge-200x150-2048x0.png', 'ridge-200x150.png'],
+  ])('keeps the same image and variant after an upload redirect for %s', async (path, file) => {
+    routeFetch({ variantOk: false, uploadOk: true });
+    mockEnv.LIVE_SOURCE_URL = 'https://mock-source.com/assets/';
+    mockEnv.LIVE_PUBLIC_DOMAIN = 'https://mock-public.com/images/';
+
+    const response = await worker.fetch(new Request(`https://worker.dev${path}`), mockEnv);
+
+    expect(response.status).toBe(302);
+    const location = new URL(response.headers.get('Location')!);
+    expect(location.pathname).toBe(`/images${path}`);
+    const originalVariantUrl = fetchedUrls()[0];
+    const upload = fetchMock().mock.calls.find(([, options]) => options?.method === 'POST');
+    expect((upload?.[1].body as FormData).get('url')).toBe(`https://mock-source.com/assets/north/${file}`);
+
+    routeFetch({ variantOk: true });
+    fetchMock().mockClear();
+    // Model the public route stripping its configured prefix and decoding unreserved characters.
+    location.pathname = decodeURI(location.pathname.slice('/images'.length));
+    const redirected = await worker.fetch(new Request(location), mockEnv);
+
+    expect(redirected.status).toBe(200);
+    expect(fetchedUrls()).toEqual([originalVariantUrl]);
+  });
+
+  it.each(['/north%2Fridge.png', '/north%5Cridge.png', '/bad%zz.png'])(
+    'rejects ambiguous or malformed path %s without accessing upstream services',
+    async (path) => {
+      const response = await worker.fetch(new Request(`https://worker.dev${path}`), mockEnv);
+      expect(response.status).toBe(400);
+      expect(fetchMock()).not.toHaveBeenCalled();
+      expect(mockEnv.R2_IMAGES_BUCKET.get).not.toHaveBeenCalled();
+    }
+  );
 
   // A size-less URL used to serve the uploaded bytes, EXIF and GPS included.
   // It must only ever serve a metadata-stripped variant.
@@ -389,6 +483,22 @@ describe('handleImageRequest', () => {
       expect(response.status).toBe(200);
       expect(bucket().list.mock.calls).toEqual([[{ prefix: `${CACHE_KEY_PREFIX}/v2/hill-view/` }]]);
       expect(bucket().delete).not.toHaveBeenCalled();
+    });
+
+    it('purges a nested path without touching its former flattened cache prefix', async () => {
+      routeFetch({ variantOk: true });
+      const response = await workerFetch(new Request('https://worker.dev/north/ridge-200x150.png'));
+      expect(response.status).toBe(200);
+      const [writtenKey] = r2Keys('put');
+      const nestedPrefix = writtenKey.replace(/200x150$/, '');
+
+      bucket().list.mockResolvedValueOnce({ objects: [{ key: writtenKey }], truncated: false });
+      const deleted = await purge('/north/ridge.png');
+
+      expect(deleted.status).toBe(200);
+      expect(bucket().list).toHaveBeenCalledWith({ prefix: nestedPrefix });
+      expect(nestedPrefix).not.toBe(`${CACHE_KEY_PREFIX}/v2/north-ridge/`);
+      expect(bucket().delete).toHaveBeenCalledWith([writtenKey]);
     });
 
     it('rejects a DELETE without a parsable image URL', async () => {
