@@ -102,6 +102,12 @@ describe('renderWranglerToml', () => {
     expect(toml).not.toContain('[[ratelimits]]');
   });
 
+  it.each(['/a//b', '/a%2Fb', '/a%5Cb', '/bad%zz'])('rejects invalid public mount %s', (mount) => {
+    expect(() => renderWranglerToml(template, {
+      ...baseEnv, LIVE_PUBLIC_DOMAIN: `https://images.example${mount}`,
+    })).toThrow('LIVE_PUBLIC_DOMAIN has an invalid public path prefix');
+  });
+
   it('writes literal values containing TOML quotes, backslashes and replacement characters', () => {
     const toml = renderWranglerToml(template, { ...baseEnv, CACHE_KEY_PREFIX: 'cache"$&\\nested' });
 

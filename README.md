@@ -115,6 +115,14 @@ Cloudflare Images variant named `WxH`, such as `400x300` in the second request.
 When source uploads are enabled and the image is missing, both examples use
 `north/ridge.png` under the configured source URL.
 
+If `LIVE_PUBLIC_DOMAIN` includes a directory such as
+`https://cdn.example.com/images/`, that directory is a public mount point.
+On that origin, the Worker removes the prefix from GET and DELETE paths
+before looking up the image. Upload redirects include the prefix once.
+Route the full pathname to the Worker. If a proxy previously stripped the
+mount point, update that route so image paths starting with the same directory
+keep their identity. Use ordinary path segments separated by single slashes.
+
 ### Image IDs and migration
 
 Simple IDs containing only letters, digits, hyphens and underscores keep their
