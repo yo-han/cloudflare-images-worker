@@ -1,13 +1,18 @@
+from contextlib import redirect_stdout
+from io import StringIO
+import json
 from pathlib import Path
 import runpy
 import subprocess
 import unittest
-from unittest.mock import patch
+from unittest.mock import mock_open, patch
 
 
-curl_request = runpy.run_path(
+cache_warmer = runpy.run_path(
     str(Path(__file__).resolve().parents[1] / "cache-warmer.py")
-)["curl_request"]
+)
+curl_request = cache_warmer["curl_request"]
+main = cache_warmer["main"]
 IMAGE_URL = "https://images.example/ridge.png"
 
 
@@ -39,3 +44,27 @@ class CurlRequestTest(unittest.TestCase):
         error = subprocess.CalledProcessError(6, ["curl"], output="000", stderr="")
         with patch("subprocess.run", side_effect=error):
             self.assertEqual(curl_request(IMAGE_URL), "Curl Error: exit code 6")
+
+    def test_batch_continues_after_non_string_urls(self):
+        source = mock_open(read_data=json.dumps([None, 42, IMAGE_URL]))
+
+        def finish(args, **_):
+            if not isinstance(args[-1], str):
+                raise TypeError("expected a string argument")
+            return subprocess.CompletedProcess(args, 0, "200", "")
+
+        output = StringIO()
+        with (
+            patch("builtins.open", source),
+            patch("subprocess.run", side_effect=finish) as run,
+            patch("time.sleep"),
+            redirect_stdout(output),
+        ):
+            main()
+
+        report = output.getvalue()
+        self.assertEqual(report.count("Error: expected a URL string"), 2)
+        self.assertIn("Response: Status Code: 200", report)
+        self.assertIn("All requests completed.", report)
+        self.assertEqual(run.call_count, 1)
+        self.assertEqual(run.call_args.args[0][-1], IMAGE_URL)

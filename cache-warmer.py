@@ -7,6 +7,9 @@ def read_json_file(file_path):
         return json.load(file)
 
 def curl_request(url):
+    if not isinstance(url, str):
+        return "Error: expected a URL string"
+
     try:
         # Use GET to populate the cache and follow redirects after a source upload.
         result = subprocess.run(
