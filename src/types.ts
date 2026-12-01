@@ -8,7 +8,8 @@ export interface Env {
   ACCOUNT_HASH: string;
   LIVE_SOURCE_URL: string;
   LIVE_PUBLIC_DOMAIN: string;
-  KV_STORE: KVNamespace;
+  /** Only bound when rate limiting is enabled (RATELIMIT_ENABLED). */
+  KV_STORE?: KVNamespace;
   RATELIMIT_ENABLED: boolean;
   CACHE_KEY_PREFIX: string;
   UPLOAD_FROM_SOURCE: boolean;
@@ -87,6 +88,7 @@ export interface Config {
   RATE_LIMIT_WINDOW: number;
   MAX_REQUESTS_PER_WINDOW: number;
   DEFAULT_CACHE_TTL: number;
+  SIZELESS_VARIANT: string;
 }
 
 export interface R2HTTPMetadata {
@@ -117,4 +119,6 @@ export interface ParsedImageUrl {
   height?: number;
   extension: string;
   variant: string;
+  /** True when the URL had no `-WxH` suffix; `variant` is then CONFIG.SIZELESS_VARIANT. */
+  sizeless: boolean;
 }
