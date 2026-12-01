@@ -11,6 +11,10 @@ export const cacheStrategy: CacheStrategy = {
   },
 
   async set(bucket: R2Bucket, key: string, value: Response): Promise<void> {
-    await bucket.put(key, await value.arrayBuffer(), { httpMetadata: value.headers });
+    try {
+      await bucket.put(key, await value.arrayBuffer(), { httpMetadata: value.headers });
+    } catch (error) {
+      console.error('Error caching image variant:', { key, error });
+    }
   }
 };
