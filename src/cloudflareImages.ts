@@ -30,7 +30,13 @@ async function imageState(env: Env, id: string): Promise<ImageState> {
     success?: unknown;
     result?: { id?: unknown; draft?: unknown };
     errors?: unknown;
-  }>().catch(() => null);
+  }>().catch((error) => {
+    // Error messages from JSON parsing can include response content.
+    console.error('Error reading image details response:', {
+      imageId: id, status: response.status, errorType: error instanceof Error ? error.name : undefined,
+    });
+    return null;
+  });
   if (response.ok && result?.success === true && result.result?.id === id && result.result.draft !== true) {
     return 'present';
   }

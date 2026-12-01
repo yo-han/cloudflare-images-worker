@@ -337,6 +337,24 @@ describe('handleImageRequest', () => {
     );
   });
 
+  it('logs unreadable details without replacing the upload conflict', async () => {
+    const body = new ReadableStream({
+      start(controller) { controller.error(new TypeError('details body interrupted')); },
+    });
+    fetchMock().mockResolvedValueOnce(new Response('missing variant', { status: 404 }))
+      .mockResolvedValueOnce(missingImage())
+      .mockResolvedValueOnce(new Response('conflict', { status: 409 }))
+      .mockResolvedValueOnce(new Response(body, { status: 200 }));
+
+    const response = await worker.fetch(new Request('https://worker.dev/ridge.png'), mockEnv);
+
+    expect(response.status).toBe(409);
+    expect(console.error).toHaveBeenCalledWith(
+      'Error reading image details response:',
+      { imageId: 'ridge', status: 200, errorType: 'TypeError' }
+    );
+  });
+
   it('should handle CloudflareApiError when the variant is missing and the upload from source fails', async () => {
     routeFetch({ variantOk: false, uploadOk: false });
     const response = await handleImageRequest(mockRequest, mockEnv);
