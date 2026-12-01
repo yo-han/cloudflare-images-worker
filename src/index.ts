@@ -128,8 +128,8 @@ export async function handleImageRequest(request: Request, env: Env): Promise<Re
     }
 
     const prefix = await activeVariantPrefix(bucket, env.CACHE_KEY_PREFIX, id);
-    const cacheKey = `${prefix}${variant}`;
-    const cachedImage = await cacheStrategy.get(bucket, cacheKey);
+    const cacheKey = prefix ? prefix + variant : null;
+    const cachedImage = cacheKey ? await cacheStrategy.get(bucket, cacheKey) : null;
     if (cachedImage) {
       return createImageResponse(cachedImage, true);
     }
@@ -137,7 +137,9 @@ export async function handleImageRequest(request: Request, env: Env): Promise<Re
     const imageResponse = await fetch(`${CONFIG.IMAGE_DELIVERY_URL}/${env.ACCOUNT_HASH}/${id}/${variant}`);
 
     if (imageResponse.ok) {
-      await cacheStrategy.set(bucket, cacheKey, imageResponse.clone());
+      if (cacheKey) {
+        await cacheStrategy.set(bucket, cacheKey, imageResponse.clone());
+      }
       return createImageResponse(imageResponse, false);
     }
 
