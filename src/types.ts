@@ -49,16 +49,8 @@ export interface CacheStrategy {
    * @param bucket - The R2 bucket to use for caching.
    * @param key - The cache key.
    * @param value - The value to cache.
-   * @param options - Optional caching options (e.g., TTL).
    */
-  set(bucket: R2Bucket, key: string, value: Response, options?: CacheOptions): Promise<void>;
-}
-
-/**
- * Options for caching.
- */
-export interface CacheOptions {
-  ttl?: number; // Time-to-live in seconds
+  set(bucket: R2Bucket, key: string, value: Response): Promise<void>;
 }
 
 /**
@@ -90,34 +82,9 @@ export interface Config {
   SIZELESS_VARIANT: string;
 }
 
-export interface R2HTTPMetadata {
-  contentType?: string;
-  contentLanguage?: string;
-  contentDisposition?: string;
-  contentEncoding?: string;
-  cacheControl?: string;
-  cacheExpiry?: Date;
-}
-
-export interface R2PutOptions {
-  onlyIf?: Headers | R2Conditional;
-  httpMetadata?: R2HTTPMetadata;
-  customMetadata?: Record<string, string>;
-  md5?: string;
-  sha1?: string;
-  sha256?: string;
-  sha384?: string;
-  sha512?: string;
-  expirationTtl?: number;
-}
-
 export interface ParsedImageUrl {
   id: string;
   originalPath: string;
-  width?: number;
-  height?: number;
   extension: string;
   variant: string;
-  /** True when the URL had no `-WxH` suffix; `variant` is then CONFIG.SIZELESS_VARIANT. */
-  sizeless: boolean;
 }

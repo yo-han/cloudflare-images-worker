@@ -102,6 +102,34 @@ https://your-worker-subdomain.workers.dev/<id>-<variant>.png
 
 The worker will fetch the image from your source URL, cache it in R2, and serve it through Cloudflare's CDN.
 
+### Image IDs and migration
+
+Simple IDs containing only letters, digits, hyphens and underscores keep their
+Cloudflare Images ID. For other image paths, the ID is `~p_` plus the first
+20 bytes of the SHA-256 digest encoded as unpadded base64url. The digest input
+is the path stem without a leading slash, extension or variant suffix. Each
+segment is percent-encoded separately. GET and purge use the same ID. As before,
+the extension identifies the source format and is not part of the Images ID.
+
+The final `-WxH` suffix is reserved for variants, including when its characters
+are percent-encoded. For a literal filename such as `ridge-200x150.png`, append
+an explicit variant, for example `ridge-200x150-2048x0.png`.
+
+For an existing image with an ID produced by flattening a nested path or
+replacing punctuation, re-import it under the new ID. If source uploads are
+enabled and the file is available at its original path, the Worker can populate
+the new ID on demand. The Worker does not fall back to the ambiguous legacy ID.
+If a previously flattened ID also belongs to a simple path, verify the existing
+Cloudflare Images object for that simple path and replace it if needed. Purge
+its cached variants even if the upstream object is correct, since an older Worker
+could have cached the other path's bytes under that same ID.
+
+To compute a custom ID for a decoded path stem such as `north/ridge`:
+
+```sh
+node -e 'const { createHash } = require("node:crypto"); const stem = process.argv[1].split("/").map(encodeURIComponent).join("/"); console.log("~p_" + createHash("sha256").update(stem).digest().subarray(0, 20).toString("base64url"));' 'north/ridge'
+```
+
 **Response:**
 
 The image response will be a binary if it is found on R2 or Cloudflare Images. If it's needed to be uploaded from the source url you will be redirect to the new path of the image on your configured live domain:
@@ -126,6 +154,21 @@ warms the new cache. Legacy objects remain in R2 until you remove them separatel
 Keep the `2048x0` Cloudflare Images variant configured with metadata set to None.
 
 
+
+### R2 cache retention
+
+The Worker treats cached objects as expired 365 days after R2 recorded their
+upload. It fetches and caches a fresh variant when an expired object is requested.
+For storage cleanup even when images are no longer requested, configure an
+[R2 lifecycle rule](https://developers.cloudflare.com/r2/buckets/object-lifecycles/)
+that expires objects after 365 days. Scope the rule to
+`<CACHE_KEY_PREFIX>/v2/` so it does not affect unrelated data in the bucket.
+
+With `BUCKET` and `CACHE_KEY_PREFIX` set in your shell:
+
+```sh
+npx wrangler r2 bucket lifecycle add "$BUCKET" image-cache-v2 "${CACHE_KEY_PREFIX}/v2/" --expire-days 365
+```
 
 ## Development
 
