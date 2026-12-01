@@ -169,13 +169,7 @@ function createImageResponse(response: Response | R2ObjectBody, isCacheHit: bool
     body = response.body;
     status = response.status;
   } else {
-    if (response.httpMetadata) {
-      for (const [key, value] of Object.entries(response.httpMetadata)) {
-        if (typeof value === 'string') {
-          headers.set(key, value);
-        }
-      }
-    }
+    response.writeHttpMetadata(headers);
     body = response.body;
   }
 
