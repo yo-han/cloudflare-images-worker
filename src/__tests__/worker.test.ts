@@ -257,10 +257,33 @@ describe('handleImageRequest', () => {
 
   // robots.txt, DELETE (cache purge) and method handling.
   describe('request routing', () => {
+    const cachePurgeToken = 'purge-token-fixture';
     const workerFetch = (request: Request) => worker.fetch(request, mockEnv);
+    const purge = (path: string) => workerFetch(new Request(`https://worker.dev${path}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${cachePurgeToken}` },
+    }));
     const bucket = () => mockEnv.R2_IMAGES_BUCKET as unknown as { list: jest.Mock; delete: jest.Mock };
 
+    beforeAll(() => {
+      // Node's Web Crypto lacks this Cloudflare extension.
+      Object.defineProperty(crypto.subtle, 'timingSafeEqual', {
+        configurable: true,
+        value: (left: ArrayBuffer, right: ArrayBuffer) => {
+          const leftBytes = new Uint8Array(left);
+          const rightBytes = new Uint8Array(right);
+          return leftBytes.length === rightBytes.length &&
+            leftBytes.every((value, index) => value === rightBytes[index]);
+        },
+      });
+    });
+
+    afterAll(() => {
+      Reflect.deleteProperty(crypto.subtle, 'timingSafeEqual');
+    });
+
     beforeEach(() => {
+      mockEnv.CACHE_PURGE_TOKEN = cachePurgeToken;
       Object.assign(mockEnv.R2_IMAGES_BUCKET, { list: jest.fn(), delete: jest.fn() });
     });
 
@@ -281,6 +304,34 @@ describe('handleImageRequest', () => {
       expect(await response.text()).toBe(VARIANT_BYTES);
     });
 
+    it.each([
+      ['missing authorization', {}],
+      ['a malformed bearer header', { Authorization: 'Bearer' }],
+      ['an incorrect token', { Authorization: 'Bearer wrong-token-fixture' }],
+    ] as const)('rejects a purge with %s before accessing R2', async (_label, headers) => {
+      bucket().list.mockResolvedValue({ objects: [{ key: 'cached-variant' }], truncated: false });
+
+      const response = await workerFetch(new Request('https://worker.dev/hill-view.png', {
+        method: 'DELETE',
+        headers,
+      }));
+
+      expect(response.status).toBe(401);
+      expect(response.headers.get('WWW-Authenticate')).toBe('Bearer');
+      expect(bucket().list).not.toHaveBeenCalled();
+      expect(bucket().delete).not.toHaveBeenCalled();
+    });
+
+    it('disables purge when the secret is not configured', async () => {
+      delete mockEnv.CACHE_PURGE_TOKEN;
+
+      const response = await purge('/hill-view.png');
+
+      expect(response.status).toBe(503);
+      expect(bucket().list).not.toHaveBeenCalled();
+      expect(bucket().delete).not.toHaveBeenCalled();
+    });
+
     // A client calls DELETE after it replaces an image in Cloudflare Images, so
     // the next GET fetches the new variants instead of a year-old R2 copy.
     it('deletes every cached variant of an image across list pages', async () => {
@@ -292,7 +343,7 @@ describe('handleImageRequest', () => {
         })
         .mockResolvedValueOnce({ objects: [{ key: `${CACHE_KEY_PREFIX}/v2/hill-view/original` }], truncated: false });
 
-      const response = await workerFetch(new Request('https://worker.dev/hill-view.png', { method: 'DELETE' }));
+      const response = await purge('/hill-view.png');
 
       expect(response.status).toBe(200);
       expect(await response.text()).toBe('All variants deleted successfully');
@@ -311,7 +362,7 @@ describe('handleImageRequest', () => {
     it('clears all variants when the DELETE names a sized URL, and skips an empty delete', async () => {
       bucket().list.mockResolvedValueOnce({ objects: [], truncated: false });
 
-      const response = await workerFetch(new Request('https://worker.dev/hill-view-200x150.png', { method: 'DELETE' }));
+      const response = await purge('/hill-view-200x150.png');
 
       expect(response.status).toBe(200);
       expect(bucket().list.mock.calls).toEqual([[{ prefix: `${CACHE_KEY_PREFIX}/v2/hill-view/` }]]);
@@ -319,7 +370,7 @@ describe('handleImageRequest', () => {
     });
 
     it('rejects a DELETE without a parsable image URL', async () => {
-      const response = await workerFetch(new Request('https://worker.dev/', { method: 'DELETE' }));
+      const response = await purge('/');
 
       expect(response.status).toBe(400);
       expect(await response.text()).toBe('Invalid image URL');
@@ -329,7 +380,7 @@ describe('handleImageRequest', () => {
     it('returns 500 and logs the prefix when R2 fails during a DELETE', async () => {
       bucket().list.mockRejectedValueOnce(new Error('R2 unavailable'));
 
-      const response = await workerFetch(new Request('https://worker.dev/hill-view.png', { method: 'DELETE' }));
+      const response = await purge('/hill-view.png');
 
       expect(response.status).toBe(500);
       expect(console.error).toHaveBeenCalledWith(

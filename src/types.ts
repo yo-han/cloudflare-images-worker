@@ -4,6 +4,7 @@
 export interface Env {
   R2_IMAGES_BUCKET: R2Bucket;
   API_TOKEN: string;
+  CACHE_PURGE_TOKEN?: string;
   ACCOUNT_ID: string;
   ACCOUNT_HASH: string;
   LIVE_SOURCE_URL: string;
