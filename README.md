@@ -5,7 +5,7 @@ To prevent exorbitant Cloudflare bills, I developed this worker after several un
 ### How it works
 
 - For each request, the worker checks if the image is available in your Cloudflare R2 bucket in the requested variation.
-- If not found, it requests the original from your Cloudflare Images account, resizes it, and stores it in the R2 bucket. This eliminates the need for future resizing of the same image.
+- On a cache miss, the Worker fetches the configured variant from Cloudflare Images and caches that response in R2.
 - If variant delivery returns 404 and the Images API confirms that the image is missing, the Worker can upload it from its configured live source URL. An existing image with an unavailable variant is not uploaded again.
 
 This approach significantly reduces the number of image transformations performed by Cloudflare, thereby minimizing costs while still leveraging Cloudflare's powerful image resizing capabilities. 
@@ -68,6 +68,12 @@ Before you begin, ensure you have met the following requirements:
 
 3. (Optional) Manually edit the `.env` file to adjust any settings.
 
+4. In Cloudflare Images, create a variant named `2048x0` and choose **Strip all
+   metadata** in the **Metadata** dropdown (`metadata: none` in the API).
+   The Worker uses that name for URLs without dimensions. Use the same metadata
+   setting for any other variants served by this Worker.
+   [Cloudflare variant settings](https://developers.cloudflare.com/images/optimization/hosted-images/create-variants/#metadata-options)
+
 Rate limiting is optional. To enable it, set `RATELIMIT_ENABLED=true` and
 `RATE_LIMIT_NAMESPACE_ID` to a positive integer unique within your Cloudflare
 account (for example `1001`). The Worker uses the native Cloudflare rate limiting
@@ -97,16 +103,17 @@ Worker has no purge secret, it returns 503 for purge requests. Image GET request
 
 ## Usage
 
-Once deployed, the worker will handle image requests in the following format:
+Once deployed, the Worker serves URLs with or without a size suffix:
 
 ```
-https://your-worker-subdomain.workers.dev/<id>-<variant>.png
+https://your-worker-subdomain.workers.dev/north/ridge.png
+https://your-worker-subdomain.workers.dev/north/ridge-400x300.png
 ```
 
-- `id`: The image name or path to find the image on the old server and use as id in R2
-- `variant`: The desired variant or size of the image (e.g., 'original', 'thumbnail', etc.) as created in Cloudflare images
-
-The worker will fetch the image from your source URL, cache it in R2, and serve it through Cloudflare's CDN.
+The first request uses `2048x0`. For a `-WxH` suffix, the Worker uses the
+Cloudflare Images variant named `WxH`, such as `400x300` in the second request.
+When source uploads are enabled and the image is missing, both examples use
+`north/ridge.png` under the configured source URL.
 
 ### Image IDs and migration
 
@@ -146,8 +153,8 @@ The image response will be a binary if it is found on R2 or Cloudflare Images. I
 # Without variant
 https://cdn.example.com/id.extension
 
-# With variant
-https://cdn.example.com/id-variant.extension
+# With a size suffix
+https://cdn.example.com/id-400x300.extension
 ```
 
 **Other requests:**
@@ -159,9 +166,6 @@ https://cdn.example.com/id-variant.extension
 cache objects may contain original uploads with metadata even under numeric variant keys.
 The first request for each variant after upgrading fetches it from Cloudflare Images and
 warms the new cache. Legacy objects remain in R2 until you remove them separately.
-Keep the `2048x0` Cloudflare Images variant configured with metadata set to None.
-
-
 
 ### R2 cache retention
 
@@ -201,13 +205,14 @@ npm test
 
 The compiler setup follows the [ts-jest TypeScript 7 guide](https://kulshekhar.github.io/ts-jest/docs/next/guides/typescript-7): `@typescript/native` aliases TypeScript 7 and provides `tsc`, while `typescript` aliases `@typescript/typescript6` to supply the JavaScript compiler API required by ts-jest. `npx tsc6` runs that compatibility compiler explicitly. Jest transforms use isolated modules; `npm run typecheck` is the authoritative project type check.
 
-To run the worker locally for development:
+After configuring `.env`, start the local development server:
 
-```
+```sh
 npm run dev
 ```
 
-This will start a local development server using Wrangler.
+The command regenerates `wrangler.toml` and starts Wrangler locally. Put any
+secrets you need for local uploads or cache purge in `.dev.vars`.
 
 ## Deployment
 
