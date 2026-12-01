@@ -38,8 +38,8 @@ While this worker is designed to help manage costs, bugs can happen and unforese
 
 Before you begin, ensure you have met the following requirements:
 
-- Node.js (v14 or later)
-- npm (v6 or later)
+- Node.js (v22.12.0 or later)
+- npm (v10 or later)
 - A Cloudflare account with Workers and R2 enabled
 - Cloudflare API token with appropriate permissions
 - Cloudflare R2 bucket set up for image caching
