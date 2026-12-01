@@ -201,6 +201,32 @@ describe('handleImageRequest', () => {
   // #151: image names keep the extension exactly as uploaded (`JPG`, `HEIC`,
   // `heif`, `jfif`), and URLs are built from them as-is. Raw and archive
   // formats (dng/ARW/zip) are not servable images.
+  it.each([
+    ['before', 365 * 86400 * 1000 - 1, 'HIT', 'cached image'],
+    ['at', 365 * 86400 * 1000, 'MISS', VARIANT_BYTES],
+  ])('handles an R2 entry %s the one-year expiration boundary', async (_when, age, cache, body) => {
+    const now = Date.UTC(2026, 11, 1);
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(now);
+    (mockEnv.R2_IMAGES_BUCKET.get as jest.Mock).mockResolvedValue({
+      body: 'cached image',
+      uploaded: new Date(now - age),
+      writeHttpMetadata() {},
+    });
+    routeFetch({ variantOk: true });
+
+    try {
+      const response = await worker.fetch(new Request('https://worker.dev/expiring.png'), mockEnv);
+
+      expect(response.status).toBe(200);
+      expect(response.headers.get('x-r2-cache')).toBe(cache);
+      expect(await response.text()).toBe(body);
+      expect(fetchMock()).toHaveBeenCalledTimes(cache === 'MISS' ? 1 : 0);
+      expect(mockEnv.R2_IMAGES_BUCKET.put).toHaveBeenCalledTimes(cache === 'MISS' ? 1 : 0);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   describe('extension check', () => {
     it.each(['JPG', 'JPEG', 'PNG', 'HEIC', 'heic', 'heif', 'jfif'])(
       'serves a .%s URL from its variant',
