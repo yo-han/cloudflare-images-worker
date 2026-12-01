@@ -73,6 +73,12 @@ Before you begin, ensure you have met the following requirements:
 
 `API_TOKEN` is a Worker secret and is never written to `wrangler.toml`. Set it with `npx wrangler secret put API_TOKEN`.
 
+**Cache purge authorization:** To enable `DELETE`, set a separate, strong Worker secret with
+`npx wrangler secret put CACHE_PURGE_TOKEN` and update purge callers to send
+`Authorization: Bearer <CACHE_PURGE_TOKEN>`. Keep the token out of public clients, the
+repository and `wrangler.toml`. Missing or invalid authorization returns 401. If the
+Worker has no purge secret, it returns 503 for purge requests. Image GET requests stay public.
+
 **Upgrading a deployment that has `API_TOKEN` as a plain variable:** `wrangler deploy` overrides dashboard variables with the ones in `wrangler.toml` (unless `keep_vars = true`), while secrets are kept. Delete the `API_TOKEN` variable in the dashboard, add the secret with `npx wrangler secret put API_TOKEN`, then deploy. Until the secret exists, uploads to Cloudflare Images fail.
 
 ## Usage

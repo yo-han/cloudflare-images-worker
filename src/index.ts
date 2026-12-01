@@ -183,6 +183,21 @@ function createImageResponse(response: Response | R2ObjectBody, isCacheHit: bool
   return new Response(body, { headers, status });
 }
 
+async function purgeTokenMatches(request: Request, secret: string): Promise<boolean> {
+  const match = /^Bearer (\S+)$/i.exec(request.headers.get('Authorization') ?? '');
+  if (!match) {
+    return false;
+  }
+
+  const encoder = new TextEncoder();
+  // Compare fixed-length digests with the Workers constant-time primitive.
+  const [presented, expected] = await Promise.all([
+    crypto.subtle.digest('SHA-256', encoder.encode(match[1])),
+    crypto.subtle.digest('SHA-256', encoder.encode(secret)),
+  ]);
+  return crypto.subtle.timingSafeEqual(presented, expected);
+}
+
 /**
  * Deletes every cached R2 variant of an image, so the next GET fetches the
  * variant from Cloudflare Images again instead of serving a year-old R2 copy.
@@ -194,6 +209,17 @@ function createImageResponse(response: Response | R2ObjectBody, isCacheHit: bool
  * @returns {Promise<Response>} 200 once every variant under the image id is gone.
  */
 export async function handleDeleteRequest(request: Request, env: Env): Promise<Response> {
+  if (!env.CACHE_PURGE_TOKEN) {
+    return new Response('Cache purge is not configured', { status: 503 });
+  }
+
+  if (!await purgeTokenMatches(request, env.CACHE_PURGE_TOKEN)) {
+    return new Response('Unauthorized', {
+      status: 401,
+      headers: { 'WWW-Authenticate': 'Bearer' },
+    });
+  }
+
   const parsedImage = parseImageUrl(new URL(request.url).pathname);
   if (!parsedImage || !parsedImage.id) {
     return new Response('Invalid image URL', { status: 400 });
