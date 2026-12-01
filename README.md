@@ -81,6 +81,12 @@ enabled. The new limiter does not use or migrate the old KV counters.
 
 `API_TOKEN` is a Worker secret and is never written to `wrangler.toml`. Set it with `npx wrangler secret put API_TOKEN`.
 
+**Cache purge authorization:** To enable `DELETE`, set a separate, strong Worker secret with
+`npx wrangler secret put CACHE_PURGE_TOKEN` and update purge callers to send
+`Authorization: Bearer <CACHE_PURGE_TOKEN>`. Keep the token out of public clients, the
+repository and `wrangler.toml`. Missing or invalid authorization returns 401. If the
+Worker has no purge secret, it returns 503 for purge requests. Image GET requests stay public.
+
 **Upgrading a deployment that has `API_TOKEN` as a plain variable:** `wrangler deploy` overrides dashboard variables with the ones in `wrangler.toml` (unless `keep_vars = true`), while secrets are kept. Delete the `API_TOKEN` variable in the dashboard, add the secret with `npx wrangler secret put API_TOKEN`, then deploy. Until the secret exists, uploads to Cloudflare Images fail.
 
 ## Usage
@@ -110,8 +116,14 @@ https://cdn.example.com/id-variant.extension
 
 **Other requests:**
 
-- `DELETE /<id>.<ext>` removes every cached R2 variant of that image (`<CACHE_KEY_PREFIX>/<id>/*`). It clears only the R2 cache: the next GET fetches the variant from Cloudflare Images again. Use it after the image in Cloudflare Images has been replaced or its variants changed. While Cloudflare Images still holds the image, a GET does not read `LIVE_SOURCE_URL`, so a changed source file is not picked up by a purge alone.
+- `DELETE /<id>.<ext>` removes every cached R2 variant of that image (`<CACHE_KEY_PREFIX>/v2/<id>/*`). It clears only the R2 cache: the next GET fetches the variant from Cloudflare Images again. Use it after the image in Cloudflare Images has been replaced or its variants changed. While Cloudflare Images still holds the image, a GET does not read `LIVE_SOURCE_URL`, so a changed source file is not picked up by a purge alone.
 - `GET /robots.txt` returns an empty 200.
+
+**Upgrading the image cache:** The Worker reads and purges the `v2` namespace only. Older
+cache objects may contain original uploads with metadata even under numeric variant keys.
+The first request for each variant after upgrading fetches it from Cloudflare Images and
+warms the new cache. Legacy objects remain in R2 until you remove them separately.
+Keep the `2048x0` Cloudflare Images variant configured with metadata set to None.
 
 
 

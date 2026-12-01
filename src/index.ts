@@ -64,6 +64,11 @@ function parseImageUrl(url: string): ParsedImageUrl | null {
   }
 }
 
+function imageCachePrefix(prefix: string, id: string): string {
+  // Entries from older Workers may contain unmodified uploads under any variant key.
+  return `${prefix}/v2/${id}/`;
+}
+
 /**
  * Handles an image request.
  * @param {Request} request - The incoming request.
@@ -99,7 +104,7 @@ export async function handleImageRequest(request: Request, env: Env): Promise<Re
   }
 
   
-  const cacheKey = `${env.CACHE_KEY_PREFIX}/${id}/${variant}`;
+  const cacheKey = `${imageCachePrefix(env.CACHE_KEY_PREFIX, id)}${variant}`;
 
   try {
     if(env.RATELIMIT_ENABLED) {
@@ -183,6 +188,21 @@ function createImageResponse(response: Response | R2ObjectBody, isCacheHit: bool
   return new Response(body, { headers, status });
 }
 
+async function purgeTokenMatches(request: Request, secret: string): Promise<boolean> {
+  const match = /^Bearer (\S+)$/i.exec(request.headers.get('Authorization') ?? '');
+  if (!match) {
+    return false;
+  }
+
+  const encoder = new TextEncoder();
+  // Compare fixed-length digests with the Workers constant-time primitive.
+  const [presented, expected] = await Promise.all([
+    crypto.subtle.digest('SHA-256', encoder.encode(match[1])),
+    crypto.subtle.digest('SHA-256', encoder.encode(secret)),
+  ]);
+  return crypto.subtle.timingSafeEqual(presented, expected);
+}
+
 /**
  * Deletes every cached R2 variant of an image, so the next GET fetches the
  * variant from Cloudflare Images again instead of serving a year-old R2 copy.
@@ -194,13 +214,24 @@ function createImageResponse(response: Response | R2ObjectBody, isCacheHit: bool
  * @returns {Promise<Response>} 200 once every variant under the image id is gone.
  */
 export async function handleDeleteRequest(request: Request, env: Env): Promise<Response> {
+  if (!env.CACHE_PURGE_TOKEN) {
+    return new Response('Cache purge is not configured', { status: 503 });
+  }
+
+  if (!await purgeTokenMatches(request, env.CACHE_PURGE_TOKEN)) {
+    return new Response('Unauthorized', {
+      status: 401,
+      headers: { 'WWW-Authenticate': 'Bearer' },
+    });
+  }
+
   const parsedImage = parseImageUrl(new URL(request.url).pathname);
   if (!parsedImage || !parsedImage.id) {
     return new Response('Invalid image URL', { status: 400 });
   }
 
-  // Trailing slash: `<prefix>/foo/` must not also match `<prefix>/foo-bar/`.
-  const prefix = `${env.CACHE_KEY_PREFIX}/${parsedImage.id}/`;
+  // Use the same namespace as GET. The trailing slash isolates the image ID.
+  const prefix = imageCachePrefix(env.CACHE_KEY_PREFIX, parsedImage.id);
 
   try {
     let cursor: string | undefined;
