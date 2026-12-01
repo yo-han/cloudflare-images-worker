@@ -2,33 +2,7 @@ import { Env, ParsedImageUrl } from './types';
 import { RateLimiter } from './rateLimiter';
 import { CONFIG } from './config';
 import { cacheStrategy } from './cacheStrategy';
-
-/**
- * Uploads an image to Cloudflare Images.
- * @param {Env} env - The environment variables.
- * @param {string} sourceUrl - The source URL of the image.
- * @param {string} id - The ID to assign to the image.
- * @returns {Promise<Response>} The upload response.
- * @throws {CloudflareApiError} If the upload fails.
- */
-async function uploadToCloudflareImages(env: Env, sourceUrl: string, id: string): Promise<Response> {
-  const url = `${CONFIG.CLOUDFLARE_API_BASE}/accounts/${env.ACCOUNT_ID}/images/v1`;
-  const formData = new FormData();
-  formData.append('url', sourceUrl);
-  formData.append('id', id);
-
-  const response = await fetch(url, {
-    method: 'POST',
-    headers: { 'Authorization': `Bearer ${env.API_TOKEN}` },
-    body: formData,
-  });
-
-  if (!response.ok) {
-    throw new CloudflareApiError('Failed to upload image', response.status, await response.text());
-  }
-
-  return response;
-}
+import { CloudflareApiError, isImageMissing, uploadToCloudflareImages } from './cloudflareImages';
 
 function parseImageUrl(url: string): ParsedImageUrl | null {
   // Regular expression to match both URL patterns
@@ -127,16 +101,11 @@ export async function handleImageRequest(request: Request, env: Env): Promise<Re
 
     // No fallback to the original upload (`/images/v1/<id>/blob`) on a failed
     // variant: it returns the uploaded bytes unmodified.
-    if (env.UPLOAD_FROM_SOURCE) {
+    if (env.UPLOAD_FROM_SOURCE && imageResponse.status === 404 && await isImageMissing(env, id)) {
       const sourceUrl = `${env.LIVE_SOURCE_URL}/${image_path}.${extension}`;
-      const uploadResponse = await uploadToCloudflareImages(env, sourceUrl, id);
-
-      if (uploadResponse.ok) {
-        const postfix = sizeless ? '' : `-${variant}`;
-        return Response.redirect(`${env.LIVE_PUBLIC_DOMAIN}/${image_path}${postfix}.${extension}`, 302);
-      } else {
-        throw new CloudflareApiError('Failed to fetch and upload image', uploadResponse.status, await uploadResponse.text());
-      }
+      await uploadToCloudflareImages(env, sourceUrl, id);
+      const postfix = sizeless ? '' : `-${variant}`;
+      return Response.redirect(`${env.LIVE_PUBLIC_DOMAIN}/${image_path}${postfix}.${extension}`, 302);
     }
 
     throw new CloudflareApiError('Failed to fetch image variant', imageResponse.status, await imageResponse.text());
@@ -269,13 +238,6 @@ export default {
 };
 
 // Custom error classes
-class CloudflareApiError extends Error {
-  constructor(message: string, public status: number, public responseBody: string) {
-    super(message);
-    this.name = 'CloudflareApiError';
-  }
-}
-
 class RateLimitError extends Error {
   constructor(message: string) {
     super(message);

@@ -30,7 +30,7 @@ describe('handleImageRequest', () => {
    * bytes, so any code path that still reaches it would serve them.
    */
   const routeFetch = (routes: { variantOk: boolean; uploadOk?: boolean }) => {
-    fetchMock().mockImplementation(async (input: RequestInfo) => {
+    fetchMock().mockImplementation(async (input: RequestInfo, init?: RequestInit) => {
       const url = String(input);
       if (url.endsWith('/blob')) {
         return new Response(ORIGINAL_BYTES, { status: 200, headers: { 'content-type': 'image/jpeg' } });
@@ -39,6 +39,9 @@ describe('handleImageRequest', () => {
         return routes.variantOk
           ? new Response(VARIANT_BYTES, { status: 200, headers: { 'content-type': 'image/jpeg' } })
           : new Response('Not Found', { status: 404 });
+      }
+      if (url.includes('/images/v1/') && !init?.method) {
+        return new Response('Image not found', { status: 404 });
       }
       if (url.endsWith('/images/v1')) {
         return routes.uploadOk
@@ -78,7 +81,7 @@ describe('handleImageRequest', () => {
     mockRequest = new Request('https://worker.dev/test-image-thumbnail.jpg');
 
     // Mock fetch to simulate Cloudflare API response
-    globalThis.fetch = jest.fn().mockResolvedValue(new Response('Not Found', { status: 404 }));
+    globalThis.fetch = jest.fn().mockImplementation(async () => new Response('Not Found', { status: 404 }));
   });
 
   it('should return a 400 response when id or variant is missing', async () => {
@@ -92,6 +95,34 @@ describe('handleImageRequest', () => {
     await handleImageRequest(mockRequest, mockEnv);
     expect(mockEnv.R2_IMAGES_BUCKET.get).toHaveBeenCalled();
   });
+
+  it.each([401, 403, 429, 503])('does not upload after a delivery %s', async (status) => {
+    fetchMock().mockResolvedValueOnce(new Response('delivery error', { status }))
+      .mockResolvedValueOnce(new Response('unexpected upload', { status: 409 }));
+
+    const response = await handleImageRequest(mockRequest, mockEnv);
+
+    expect(response.status).toBe(status);
+    expect(fetchMock()).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([[200, 404], [403, 403], [503, 503]])(
+    'does not upload when delivery returns 404 and the image lookup returns %s',
+    async (lookupStatus, responseStatus) => {
+      fetchMock().mockResolvedValueOnce(new Response('unknown variant', { status: 404 }))
+        .mockResolvedValueOnce(new Response('lookup result', { status: lookupStatus }));
+
+      const response = await handleImageRequest(mockRequest, mockEnv);
+
+      expect(response.status).toBe(responseStatus);
+      expect(fetchMock()).toHaveBeenCalledTimes(2);
+      expect(fetchMock()).toHaveBeenNthCalledWith(
+        2,
+        'https://api.cloudflare.com/client/v4/accounts/mock-account-id/images/v1/test-image-thumbnail',
+        { redirect: 'error', headers: { Authorization: 'Bearer mock-api-token' } }
+      );
+    }
+  );
 
   it('should handle CloudflareApiError when the variant is missing and the upload from source fails', async () => {
     const response = await handleImageRequest(mockRequest, mockEnv);
@@ -195,6 +226,12 @@ describe('handleImageRequest', () => {
 
       expect(response.status).toBe(302);
       expect(response.headers.get('location')).toBe(location);
+      expect(fetchMock()).toHaveBeenCalledTimes(3);
+      expect(fetchMock()).toHaveBeenNthCalledWith(
+        3,
+        'https://api.cloudflare.com/client/v4/accounts/mock-account-id/images/v1',
+        expect.objectContaining({ method: 'POST' })
+      );
     });
   });
 
