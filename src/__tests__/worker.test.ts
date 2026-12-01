@@ -287,6 +287,30 @@ describe('handleImageRequest', () => {
     expect(form.get('url')).toBe('https://mock-source.com/ridge.png');
   });
 
+  it('only strips the public mount from requests below it', async () => {
+    mockEnv.LIVE_PUBLIC_DOMAIN = 'https://mock-public.com/ridge.png';
+    routeFetch({ variantOk: true });
+
+    const response = await worker.fetch(new Request(mockEnv.LIVE_PUBLIC_DOMAIN), mockEnv);
+
+    expect(response.status).toBe(200);
+    expect(fetchedUrls()).toEqual([variantUrl('ridge', '2048x0')]);
+  });
+
+  it('stops before uploading if a direct deployment uses an invalid public mount', async () => {
+    mockEnv.LIVE_PUBLIC_DOMAIN = 'https://mock-public.com/a%2Fb/';
+    routeFetch({ variantOk: false, uploadOk: true });
+
+    const response = await worker.fetch(new Request('https://worker.dev/ridge.png'), mockEnv);
+
+    expect(response.status).toBe(500);
+    expect(fetchMock()).toHaveBeenCalledTimes(2);
+    expect(console.error).toHaveBeenCalledWith(
+      'Error processing request:',
+      expect.objectContaining({ message: 'LIVE_PUBLIC_DOMAIN has an invalid public path prefix' })
+    );
+  });
+
   it.each(['/north%2Fridge.png', '/north%5Cridge.png', '/bad%zz.png'])(
     'rejects ambiguous or malformed path %s without accessing upstream services',
     async (path) => {

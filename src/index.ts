@@ -20,6 +20,11 @@ function canonicalImagePath(path: string): string | null {
   }
 }
 
+function publicMountPrefix(url: URL): string | null {
+  const path = url.pathname.slice(1).replace(/\/+$/, '');
+  return path ? canonicalImagePath(path) : '';
+}
+
 function imageRequestPath(url: URL, publicDomain: string): string {
   let publicUrl: URL;
   try {
@@ -31,7 +36,7 @@ function imageRequestPath(url: URL, publicDomain: string): string {
     return url.pathname;
   }
 
-  const prefix = canonicalImagePath(publicUrl.pathname.slice(1).replace(/\/+$/, ''));
+  const prefix = publicMountPrefix(publicUrl);
   if (!prefix) {
     return url.pathname;
   }
@@ -39,7 +44,7 @@ function imageRequestPath(url: URL, publicDomain: string): string {
   const segments = url.pathname.slice(1).split('/');
   const prefixLength = prefix.split('/').length;
   const leading = canonicalImagePath(segments.slice(0, prefixLength).join('/'));
-  if (leading !== prefix) {
+  if (segments.length <= prefixLength || leading !== prefix) {
     return url.pathname;
   }
   return '/' + segments.slice(prefixLength).join('/');
@@ -143,9 +148,14 @@ export async function handleImageRequest(request: Request, env: Env): Promise<Re
     // No fallback to the original upload (`/images/v1/<id>/blob`) on a failed
     // variant: it returns the uploaded bytes unmodified.
     if (env.UPLOAD_FROM_SOURCE && imageResponse.status === 404 && await isImageMissing(env, id)) {
+      const publicUrl = new URL(env.LIVE_PUBLIC_DOMAIN);
+      if (!/^https?:$/.test(publicUrl.protocol) || publicMountPrefix(publicUrl) === null) {
+        throw new Error('LIVE_PUBLIC_DOMAIN has an invalid public path prefix');
+      }
+      const location = appendImagePath(publicUrl.href, imagePath.slice(1));
       const sourceUrl = appendImagePath(env.LIVE_SOURCE_URL, `${originalPath}.${extension}`);
       await uploadToCloudflareImages(env, sourceUrl, id);
-      return Response.redirect(appendImagePath(env.LIVE_PUBLIC_DOMAIN, imagePath.slice(1)), 302);
+      return Response.redirect(location, 302);
     }
 
     throw new CloudflareApiError('Failed to fetch image variant', imageResponse.status, await imageResponse.text());
