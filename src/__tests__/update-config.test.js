@@ -33,7 +33,7 @@ describe('renderWranglerToml', () => {
     const toml = renderWranglerToml(template, { ...baseEnv, RATE_LIMIT_NAMESPACE_ID: '1001' });
 
     expect(toml).not.toContain('[[ratelimits]]');
-    expect(toml).not.toContain('<rate_limit_namespace_id>');
+    expect(toml).not.toContain('<RATE_LIMIT_NAMESPACE_ID>');
     expect(toml).toContain('name = "image-proxy"');
     expect(toml).toContain('bucket_name = "image-cache"');
     expect(toml).toContain('CACHE_KEY_PREFIX = "img"');
@@ -73,5 +73,38 @@ describe('renderWranglerToml', () => {
     expect(toml).not.toMatch(/^\s*API_TOKEN\s*=/m);
     expect(toml).not.toContain('<cloudflare-api-token>');
     expect(toml).not.toContain('sentinel-images-credential');
+  });
+
+  it.each([
+    ['WORKER_NAME', undefined, 'WORKER_NAME is required'],
+    ['ACCOUNT_HASH', '   ', 'ACCOUNT_HASH is required'],
+    ['BUCKET', '<bucket_name>', 'BUCKET is required'],
+    ['LIVE_SOURCE_URL', 'ftp://source.example', 'LIVE_SOURCE_URL must be an absolute HTTP(S) URL'],
+    ['LIVE_SOURCE_URL', 'https://cdn.example.com/path/', 'LIVE_SOURCE_URL must replace the example URL'],
+    ['LIVE_SOURCE_URL', 'https://cdn.example.com/path', 'LIVE_SOURCE_URL must replace the example URL'],
+    ['LIVE_PUBLIC_DOMAIN', 'images.example', 'LIVE_PUBLIC_DOMAIN must be an absolute HTTP(S) URL'],
+    ['RATELIMIT_ENABLED', 'tru', 'RATELIMIT_ENABLED must be true or false'],
+    ['UPLOAD_FROM_SOURCE', 'yes', 'UPLOAD_FROM_SOURCE must be true or false'],
+  ])('rejects invalid %s before rendering', (key, value, message) => {
+    expect(() => renderWranglerToml(template, { ...baseEnv, [key]: value })).toThrow(message);
+  });
+
+  it.each([undefined, ''])('keeps optional switches disabled when their value is %p', (value) => {
+    const toml = renderWranglerToml(template, {
+      ...baseEnv,
+      RATE_LIMIT_NAMESPACE_ID: undefined,
+      RATELIMIT_ENABLED: value,
+      UPLOAD_FROM_SOURCE: value,
+    });
+
+    expect(toml).toContain('RATELIMIT_ENABLED = false');
+    expect(toml).toContain('UPLOAD_FROM_SOURCE = false');
+    expect(toml).not.toContain('[[ratelimits]]');
+  });
+
+  it('writes literal values containing TOML quotes, backslashes and replacement characters', () => {
+    const toml = renderWranglerToml(template, { ...baseEnv, CACHE_KEY_PREFIX: 'cache"$&\\nested' });
+
+    expect(toml).toContain('CACHE_KEY_PREFIX = "cache\\"$&\\\\nested"');
   });
 });
