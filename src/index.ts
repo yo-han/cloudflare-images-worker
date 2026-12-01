@@ -20,6 +20,31 @@ function canonicalImagePath(path: string): string | null {
   }
 }
 
+function imageRequestPath(url: URL, publicDomain: string): string {
+  let publicUrl: URL;
+  try {
+    publicUrl = new URL(publicDomain);
+  } catch {
+    return url.pathname;
+  }
+  if (url.origin !== publicUrl.origin) {
+    return url.pathname;
+  }
+
+  const prefix = canonicalImagePath(publicUrl.pathname.slice(1).replace(/\/+$/, ''));
+  if (!prefix) {
+    return url.pathname;
+  }
+
+  const segments = url.pathname.slice(1).split('/');
+  const prefixLength = prefix.split('/').length;
+  const leading = canonicalImagePath(segments.slice(0, prefixLength).join('/'));
+  if (leading !== prefix) {
+    return url.pathname;
+  }
+  return '/' + segments.slice(prefixLength).join('/');
+}
+
 async function parseImageUrl(pathname: string): Promise<ParsedImageUrl | null> {
   const path = canonicalImagePath(pathname.slice(1));
   if (!path) {
@@ -58,31 +83,6 @@ function appendImagePath(base: string, path: string): string {
   const url = new URL(base);
   url.pathname = `${url.pathname.replace(/\/+$/, '')}/${path}`;
   return url.href;
-}
-
-function imageRequestPath(url: URL, publicDomain: string): string {
-  let publicUrl: URL;
-  try {
-    publicUrl = new URL(publicDomain);
-  } catch {
-    return url.pathname;
-  }
-  if (url.origin !== publicUrl.origin) {
-    return url.pathname;
-  }
-
-  const prefix = canonicalImagePath(publicUrl.pathname.slice(1).replace(/\/+$/, ''));
-  if (!prefix) {
-    return url.pathname;
-  }
-
-  const segments = url.pathname.slice(1).split('/');
-  const prefixLength = prefix.split('/').length;
-  const leading = canonicalImagePath(segments.slice(0, prefixLength).join('/'));
-  if (leading !== prefix) {
-    return url.pathname;
-  }
-  return '/' + segments.slice(prefixLength).join('/');
 }
 
 function imageCachePrefix(prefix: string, id: string): string {
