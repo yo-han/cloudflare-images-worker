@@ -15,10 +15,8 @@ const envVariables = [
   { name: 'ACCOUNT_HASH', description: 'Your Cloudflare account hash' },
   { name: 'LIVE_SOURCE_URL', description: 'The live source URL (e.g., https://cdn.example.com/path/)' },
   { name: 'LIVE_PUBLIC_DOMAIN', description: 'The live public domain (e.g., https://cf.example.com)' },
-  { name: 'KV_NAMESPACE_ID', description: 'Your KV namespace ID (optional, only needed for rate limiting)' },
   { name: 'CACHE_KEY_PREFIX', description: 'Cache key prefix' },
-  { name: 'UPLOAD_FROM_SOURCE', description: 'Upload from source (true/false)' },
-  { name: 'RATELIMIT_ENABLED', description: 'Rate limiting enabled (true/false)' }  
+  { name: 'UPLOAD_FROM_SOURCE', description: 'Upload from source (true/false)' }
 ];
 
 const envValues = {};
@@ -47,7 +45,13 @@ async function askQuestions() {
   
   // Ask about rate limiting
   const enableRateLimit = await askYesNoQuestion('Do you want to enable rate limiting?');
-  envValues['RATELIMIT_ENABLED'] = enableRateLimit ? 'true' : 'false';
+  envValues.RATELIMIT_ENABLED = enableRateLimit ? 'true' : 'false';
+  if (enableRateLimit) {
+    await askQuestion({
+      name: 'RATE_LIMIT_NAMESPACE_ID',
+      description: 'A unique positive integer for your Cloudflare rate limit namespace (e.g., 1001)'
+    });
+  }
 }
 
 function writeEnvFile() {

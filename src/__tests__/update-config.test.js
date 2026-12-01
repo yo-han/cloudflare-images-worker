@@ -1,6 +1,6 @@
 // Plain JS: update-config.js is a CommonJS build script outside the TypeScript
 // project. Renders the real wrangler.toml.tpl from disk, so a template edit that
-// breaks the KV handling fails here.
+// breaks the rate limiting configuration fails here.
 const fs = require('fs');
 const path = require('path');
 const { renderWranglerToml } = require('../../update-config');
@@ -29,34 +29,40 @@ describe('renderWranglerToml', () => {
     jest.restoreAllMocks();
   });
 
-  it('binds KV_STORE when a KV namespace id is configured', () => {
-    const toml = renderWranglerToml(template, { ...baseEnv, KV_NAMESPACE_ID: 'kv123' });
+  it('omits the rate limiting binding when the feature is disabled', () => {
+    const toml = renderWranglerToml(template, { ...baseEnv, RATE_LIMIT_NAMESPACE_ID: '1001' });
 
-    expect(toml).toContain('{ binding = "KV_STORE", id = "kv123" }');
-  });
-
-  it('omits the KV binding entirely when no KV namespace id is configured', () => {
-    const toml = renderWranglerToml(template, baseEnv);
-
-    expect(toml).not.toContain('kv_namespaces');
-    expect(toml).not.toContain('<kv_namespace_id>');
+    expect(toml).not.toContain('[[ratelimits]]');
+    expect(toml).not.toContain('<rate_limit_namespace_id>');
     expect(toml).toContain('name = "image-proxy"');
     expect(toml).toContain('bucket_name = "image-cache"');
     expect(toml).toContain('CACHE_KEY_PREFIX = "img"');
     expect(toml).toContain('RATELIMIT_ENABLED = false');
   });
 
-  it('refuses rate limiting without a KV namespace id', () => {
-    expect(() => renderWranglerToml(template, { ...baseEnv, RATELIMIT_ENABLED: 'true' })).toThrow(
-      'RATELIMIT_ENABLED=true requires KV_NAMESPACE_ID'
-    );
+  it.each([undefined, 'not-a-namespace', '0'])('rejects invalid rate-limit namespace %s', (namespaceId) => {
+    expect(() => renderWranglerToml(template, {
+      ...baseEnv,
+      RATELIMIT_ENABLED: 'true',
+      RATE_LIMIT_NAMESPACE_ID: namespaceId,
+      KV_NAMESPACE_ID: 'old-kv-namespace',
+    })).toThrow('RATELIMIT_ENABLED=true requires RATE_LIMIT_NAMESPACE_ID');
   });
 
-  it('keeps rate limiting with a KV namespace id', () => {
-    const toml = renderWranglerToml(template, { ...baseEnv, RATELIMIT_ENABLED: 'true', KV_NAMESPACE_ID: 'kv123' });
+  it('configures a native binding at 1000 requests per minute when enabled', () => {
+    const toml = renderWranglerToml(template, {
+      ...baseEnv,
+      RATELIMIT_ENABLED: 'true',
+      RATE_LIMIT_NAMESPACE_ID: '1001',
+    });
 
     expect(toml).toContain('RATELIMIT_ENABLED = true');
-    expect(toml).toContain('id = "kv123"');
+    expect(toml).toContain('name = "RATE_LIMITER"');
+    expect(toml).toContain('namespace_id = "1001"');
+    expect(toml).toContain('[ratelimits.simple]');
+    expect(toml).toContain('limit = 1000');
+    expect(toml).toContain('period = 60');
+    expect(toml).not.toContain('kv_namespaces');
   });
 
   // API_TOKEN is a Worker secret. As a [vars] entry it would sit in plaintext in

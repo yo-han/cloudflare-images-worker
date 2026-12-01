@@ -2,9 +2,15 @@ name = "<worker_name>"
 main = "./src/index.ts"
 compatibility_date = "2022-06-30"
 
-kv_namespaces = [
-  { binding = "KV_STORE", id = "<kv_namespace_id>" }
-]
+# BEGIN RATE LIMIT BINDING
+[[ratelimits]]
+name = "RATE_LIMITER"
+namespace_id = "<rate_limit_namespace_id>"
+
+[ratelimits.simple]
+limit = 1000
+period = 60
+# END RATE LIMIT BINDING
 
 # API_TOKEN is a Worker secret, not a var: npx wrangler secret put API_TOKEN
 [vars]

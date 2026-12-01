@@ -9,7 +9,7 @@ export interface Env {
   LIVE_SOURCE_URL: string;
   LIVE_PUBLIC_DOMAIN: string;
   /** Only bound when rate limiting is enabled (RATELIMIT_ENABLED). */
-  KV_STORE?: KVNamespace;
+  RATE_LIMITER?: RateLimit;
   RATELIMIT_ENABLED: boolean;
   CACHE_KEY_PREFIX: string;
   UPLOAD_FROM_SOURCE: boolean;
@@ -85,8 +85,6 @@ export interface Metrics {
 export interface Config {
   CLOUDFLARE_API_BASE: string;
   IMAGE_DELIVERY_URL: string;
-  RATE_LIMIT_WINDOW: number;
-  MAX_REQUESTS_PER_WINDOW: number;
   DEFAULT_CACHE_TTL: number;
   SIZELESS_VARIANT: string;
 }
