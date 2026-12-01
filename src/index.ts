@@ -64,6 +64,11 @@ function parseImageUrl(url: string): ParsedImageUrl | null {
   }
 }
 
+function imageCachePrefix(prefix: string, id: string): string {
+  // Entries from older Workers may contain unmodified uploads under any variant key.
+  return `${prefix}/v2/${id}/`;
+}
+
 /**
  * Handles an image request.
  * @param {Request} request - The incoming request.
@@ -99,7 +104,7 @@ export async function handleImageRequest(request: Request, env: Env): Promise<Re
   }
 
   
-  const cacheKey = `${env.CACHE_KEY_PREFIX}/${id}/${variant}`;
+  const cacheKey = `${imageCachePrefix(env.CACHE_KEY_PREFIX, id)}${variant}`;
 
   try {
     if(env.RATELIMIT_ENABLED) {
@@ -225,8 +230,8 @@ export async function handleDeleteRequest(request: Request, env: Env): Promise<R
     return new Response('Invalid image URL', { status: 400 });
   }
 
-  // Trailing slash: `<prefix>/foo/` must not also match `<prefix>/foo-bar/`.
-  const prefix = `${env.CACHE_KEY_PREFIX}/${parsedImage.id}/`;
+  // Use the same namespace as GET. The trailing slash isolates the image ID.
+  const prefix = imageCachePrefix(env.CACHE_KEY_PREFIX, parsedImage.id);
 
   try {
     let cursor: string | undefined;
