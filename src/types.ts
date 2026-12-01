@@ -114,10 +114,6 @@ export interface R2PutOptions {
 export interface ParsedImageUrl {
   id: string;
   originalPath: string;
-  width?: number;
-  height?: number;
   extension: string;
   variant: string;
-  /** True when the URL had no `-WxH` suffix; `variant` is then CONFIG.SIZELESS_VARIANT. */
-  sizeless: boolean;
 }
