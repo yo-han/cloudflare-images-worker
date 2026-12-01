@@ -160,7 +160,7 @@ https://cdn.example.com/id-400x300.extension
 **Other requests:**
 
 - `DELETE /<id>.<ext>` removes every cached R2 variant of that image (`<CACHE_KEY_PREFIX>/v2/<id>/*`). It clears only the R2 cache: the next GET fetches the variant from Cloudflare Images again. Use it after the image in Cloudflare Images has been replaced or its variants changed. While Cloudflare Images still holds the image, a GET does not read `LIVE_SOURCE_URL`, so a changed source file is not picked up by a purge alone.
-- `GET /robots.txt` returns an empty 200.
+- `GET /robots.txt` returns an empty 200. Other methods on this path return 405.
 
 **Upgrading the image cache:** The Worker reads and purges the `v2` namespace only. Older
 cache objects may contain original uploads with metadata even under numeric variant keys.

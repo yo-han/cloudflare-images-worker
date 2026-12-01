@@ -228,9 +228,16 @@ export async function handleDeleteRequest(request: Request, env: Env): Promise<R
   }
 }
 
+function methodNotAllowed(allow: string): Response {
+  return new Response('Method Not Allowed', { status: 405, headers: { Allow: allow } });
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     if (new URL(request.url).pathname === '/robots.txt') {
+      if (request.method !== 'GET') {
+        return methodNotAllowed('GET');
+      }
       return new Response('', { status: 200 });
     }
 
@@ -240,7 +247,7 @@ export default {
       case 'DELETE':
         return handleDeleteRequest(request, env);
       default:
-        return new Response('Method Not Allowed', { status: 405, headers: { 'Allow': 'GET, DELETE' } });
+        return methodNotAllowed('GET, DELETE');
     }
   },
 };

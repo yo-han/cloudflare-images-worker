@@ -493,6 +493,15 @@ describe('handleImageRequest', () => {
       expect(fetchMock()).not.toHaveBeenCalled();
     });
 
+    it.each(['POST', 'DELETE', 'HEAD', 'OPTIONS'])('rejects %s on /robots.txt', async (method) => {
+      const response = await workerFetch(new Request('https://worker.dev/robots.txt', { method }));
+
+      expect(response.status).toBe(405);
+      expect(response.headers.get('Allow')).toBe('GET');
+      expect(fetchMock()).not.toHaveBeenCalled();
+      expect(bucket().list).not.toHaveBeenCalled();
+    });
+
     it('routes GET through the image handler', async () => {
       routeFetch({ variantOk: true });
 
