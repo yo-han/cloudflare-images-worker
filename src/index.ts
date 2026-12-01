@@ -4,6 +4,9 @@ import { CONFIG } from './config';
 import { cacheStrategy } from './cacheStrategy';
 import { CloudflareApiError, isImageMissing, uploadToCloudflareImages } from './cloudflareImages';
 
+// These Cloudflare Images v1 routes share the image-details URL namespace.
+const RESERVED_IMAGE_IDS = new Set(['batch_token', 'keys', 'stats', 'variants']);
+
 function canonicalImagePath(path: string): string | null {
   try {
     const segments = path.split('/').map(decodeURIComponent);
@@ -35,7 +38,7 @@ async function parseImageUrl(pathname: string): Promise<ParsedImageUrl | null> {
   }
 
   let id = originalPath;
-  if (!/^[a-zA-Z0-9_-]+$/.test(originalPath)) {
+  if (!/^[a-zA-Z0-9_-]+$/.test(originalPath) || RESERVED_IMAGE_IDS.has(originalPath)) {
     const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(originalPath));
     const bytes = new Uint8Array(digest, 0, 20);
     const hash = btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');

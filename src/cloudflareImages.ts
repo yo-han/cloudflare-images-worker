@@ -1,6 +1,8 @@
 import { CONFIG } from './config';
 import { Env } from './types';
 
+const IMAGE_NOT_FOUND_CODE = 5404;
+
 export class CloudflareApiError extends Error {
   constructor(message: string, public status: number, public responseBody: string) {
     super(message);
@@ -18,11 +20,17 @@ export async function isImageMissing(env: Env, id: string): Promise<boolean> {
     headers: { Authorization: `Bearer ${env.API_TOKEN}` },
   });
 
-  if (response.status !== 404 && !response.ok) {
+  if (response.ok) {
+    await response.body?.cancel();
+    return false;
+  }
+  if (response.status !== 404) {
     throw new CloudflareApiError('Failed to check whether the image exists', response.status, await response.text());
   }
-  await response.body?.cancel();
-  return response.status === 404;
+
+  const result = await response.json<{ success?: unknown; errors?: unknown }>().catch(() => null);
+  return result?.success === false && Array.isArray(result.errors) &&
+    result.errors.some((error) => error?.code === IMAGE_NOT_FOUND_CODE);
 }
 
 export async function uploadToCloudflareImages(env: Env, sourceUrl: string, id: string): Promise<void> {

@@ -7,6 +7,11 @@ const originalError = console.error;
 
 const ACCOUNT_HASH = 'mock-account-hash';
 const CACHE_KEY_PREFIX = 'mock-cache-key-prefix';
+const IMAGES_API = 'https://api.cloudflare.com/client/v4/accounts/mock-account-id/images/v1';
+const missingImage = () => Response.json({
+  success: false,
+  errors: [{ code: 5404, message: 'Image not found' }],
+}, { status: 404 });
 
 // Stand-ins for the two kinds of bytes Cloudflare can hand out: the raw upload
 // (full EXIF, GPS included) and a named variant with metadata: none.
@@ -41,7 +46,7 @@ describe('handleImageRequest', () => {
           : new Response('Not Found', { status: 404 });
       }
       if (url.includes('/images/v1/') && !init?.method) {
-        return new Response('Image not found', { status: 404 });
+        return missingImage();
       }
       if (url.endsWith('/images/v1')) {
         return routes.uploadOk
@@ -147,15 +152,55 @@ describe('handleImageRequest', () => {
       expect(fetchMock()).toHaveBeenCalledTimes(2);
       expect(fetchMock()).toHaveBeenNthCalledWith(
         2,
-        'https://api.cloudflare.com/client/v4/accounts/mock-account-id/images/v1/test-image-thumbnail',
+        `${IMAGES_API}/test-image-thumbnail`,
         { redirect: 'error', headers: { Authorization: 'Bearer mock-api-token' } }
       );
     }
   );
 
-  it('should handle CloudflareApiError when the variant is missing and the upload from source fails', async () => {
+  it.each([
+    ['a plain 404', 'Not Found'],
+    ['an unrelated API error', JSON.stringify({ success: false, errors: [{ code: 7003 }] })],
+    ['an invalid error envelope', JSON.stringify({ success: true, errors: [{ code: 5404 }] })],
+  ])('does not upload when image details return %s', async (_description, body) => {
+    fetchMock().mockResolvedValueOnce(new Response('unknown variant', { status: 404 }))
+      .mockResolvedValueOnce(new Response(body, { status: 404 }));
+
     const response = await handleImageRequest(mockRequest, mockEnv);
+
     expect(response.status).toBe(404);
+    expect(await response.text()).toBe('Cloudflare API Error: Failed to fetch image variant');
+    expect(fetchMock()).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['stats', 'keys', 'variants', 'batch_token'])(
+    'uses an image ID that cannot hit the /images/v1/%s API endpoint',
+    async (stem) => {
+      fetchMock().mockResolvedValueOnce(new Response('unknown variant', { status: 404 }))
+        .mockImplementationOnce(async (input) =>
+          String(input) === `${IMAGES_API}/${stem}`
+            ? Response.json({ success: true, result: {} })
+            : missingImage()
+        )
+        .mockResolvedValueOnce(Response.json({ success: true }));
+
+      const response = await handleImageRequest(new Request(`https://worker.dev/${stem}.png`), mockEnv);
+
+      expect(response.status).toBe(302);
+      expect(response.headers.get('location')).toBe(`https://mock-public.com/${stem}.png`);
+      const form = fetchMock().mock.calls[2][1].body as FormData;
+      const id = String(form.get('id'));
+      expect(id).toMatch(/^~p_[\w-]{27}$/);
+      expect(form.get('url')).toBe(`https://mock-source.com/${stem}.png`);
+      expect(fetchedUrls()).toEqual([variantUrl(id, '2048x0'), `${IMAGES_API}/${id}`, IMAGES_API]);
+      expect(r2Keys('get')).toEqual([`${CACHE_KEY_PREFIX}/v2/${id}/2048x0`]);
+    }
+  );
+
+  it('should handle CloudflareApiError when the variant is missing and the upload from source fails', async () => {
+    routeFetch({ variantOk: false, uploadOk: false });
+    const response = await handleImageRequest(mockRequest, mockEnv);
+    expect(response.status).toBe(409);
     expect(await response.text()).toContain('Cloudflare API Error: Failed to upload image');
   });
 
