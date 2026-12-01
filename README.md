@@ -79,6 +79,12 @@ limiting binding.
 `RATE_LIMIT_NAMESPACE_ID` in your configuration before deploying with rate limiting
 enabled. The new limiter does not use or migrate the old KV counters.
 
+The configuration scripts require `WORKER_NAME`, `BUCKET`, `ACCOUNT_ID`,
+`ACCOUNT_HASH`, `CACHE_KEY_PREFIX`, `LIVE_SOURCE_URL` and `LIVE_PUBLIC_DOMAIN`.
+Use an absolute HTTP or HTTPS URL for both URL settings. Set the optional
+`UPLOAD_FROM_SOURCE` and `RATELIMIT_ENABLED` switches to `true` or `false`.
+An unset or blank switch leaves the corresponding feature disabled.
+
 `API_TOKEN` is a Worker secret and is never written to `wrangler.toml`. Set it with `npx wrangler secret put API_TOKEN`.
 
 **Cache purge authorization:** To enable `DELETE`, set a separate, strong Worker secret with
