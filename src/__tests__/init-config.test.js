@@ -51,14 +51,15 @@ it.each([
   ['public URL', 'not-a-url', 'false', 'no', null, 'LIVE_PUBLIC_DOMAIN must be an absolute HTTP(S) URL'],
   ['upload flag', 'https://images.example', 'yes', 'no', null, 'UPLOAD_FROM_SOURCE must be true or false'],
   ['rate-limit answer', 'https://images.example', 'false', 'probably', null, 'RATELIMIT_ENABLED must be true or false'],
-])('keeps existing config files when init receives an invalid %s', async (_label, publicUrl, upload, rateLimit, namespace, error) => {
+  ['bucket name', 'https://images.example', 'false', 'no', null, 'BUCKET must be a valid R2 bucket name', 'Invalid Bucket'],
+])('keeps existing config files when init receives an invalid %s', async (_label, publicUrl, upload, rateLimit, namespace, error, bucket = 'images') => {
   const previousEnv = 'WORKER_NAME=existing-worker\n';
   const previousToml = 'name = "existing-worker"\n';
   fs.writeFileSync(path.join(temp, '.env'), previousEnv);
   fs.writeFileSync(path.join(temp, 'wrangler.toml'), previousToml);
 
   const result = await runInit(temp, [
-    'new-worker', 'images', 'account-id', 'account-hash',
+    'new-worker', bucket, 'account-id', 'account-hash',
     'https://origin.example', publicUrl, 'cache', upload, rateLimit,
     ...(namespace ? [namespace] : []),
   ]);

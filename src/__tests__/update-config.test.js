@@ -89,6 +89,16 @@ describe('renderWranglerToml', () => {
     expect(() => renderWranglerToml(template, { ...baseEnv, [key]: value })).toThrow(message);
   });
 
+  it.each(['Invalid Bucket', 'ab', '-images', 'images-', 'images_backup', 'a'.repeat(64)])(
+    'rejects invalid R2 bucket name %s',
+    (bucket) => expect(() => renderWranglerToml(template, { ...baseEnv, BUCKET: bucket }))
+      .toThrow('BUCKET must be a valid R2 bucket name')
+  );
+
+  it.each(['a-b', 'a'.repeat(63)])('accepts R2 bucket name %s at the length boundary', (bucket) => {
+    expect(renderWranglerToml(template, { ...baseEnv, BUCKET: bucket })).toContain(`bucket_name = "${bucket}"`);
+  });
+
   it.each([undefined, ''])('keeps optional switches disabled when their value is %p', (value) => {
     const toml = renderWranglerToml(template, {
       ...baseEnv,

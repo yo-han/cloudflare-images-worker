@@ -40,6 +40,10 @@ function validateConfig(env) {
     config[name] = value;
   }
 
+  if (!/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(config.BUCKET)) {
+    throw new Error('BUCKET must be a valid R2 bucket name: 3–63 lowercase letters, digits or hyphens, starting and ending with a letter or digit');
+  }
+
   for (const [name, example] of Object.entries(EXAMPLE_URLS)) {
     const value = config[name];
     if (!/^https?:\/\//i.test(value) || !URL.canParse(value)) {

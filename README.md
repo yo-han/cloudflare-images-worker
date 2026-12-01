@@ -87,6 +87,8 @@ enabled. The new limiter does not use or migrate the old KV counters.
 
 The configuration scripts require `WORKER_NAME`, `BUCKET`, `ACCOUNT_ID`,
 `ACCOUNT_HASH`, `CACHE_KEY_PREFIX`, `LIVE_SOURCE_URL` and `LIVE_PUBLIC_DOMAIN`.
+An R2 bucket name uses 3–63 lowercase letters, digits or hyphens and starts
+and ends with a letter or digit.
 Use an absolute HTTP or HTTPS URL for both URL settings. Set the optional
 `UPLOAD_FROM_SOURCE` and `RATELIMIT_ENABLED` switches to `true` or `false`.
 An unset or blank switch leaves the corresponding feature disabled.
