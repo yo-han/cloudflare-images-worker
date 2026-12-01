@@ -60,6 +60,31 @@ function appendImagePath(base: string, path: string): string {
   return url.href;
 }
 
+function imageRequestPath(url: URL, publicDomain: string): string {
+  let publicUrl: URL;
+  try {
+    publicUrl = new URL(publicDomain);
+  } catch {
+    return url.pathname;
+  }
+  if (url.origin !== publicUrl.origin) {
+    return url.pathname;
+  }
+
+  const prefix = canonicalImagePath(publicUrl.pathname.slice(1).replace(/\/+$/, ''));
+  if (!prefix) {
+    return url.pathname;
+  }
+
+  const segments = url.pathname.slice(1).split('/');
+  const prefixLength = prefix.split('/').length;
+  const leading = canonicalImagePath(segments.slice(0, prefixLength).join('/'));
+  if (leading !== prefix) {
+    return url.pathname;
+  }
+  return '/' + segments.slice(prefixLength).join('/');
+}
+
 function imageCachePrefix(prefix: string, id: string): string {
   // Entries from older Workers may contain unmodified uploads under any variant key.
   return `${prefix}/v2/${id}/`;
@@ -77,7 +102,8 @@ export async function handleImageRequest(request: Request, env: Env): Promise<Re
   const CLOUDFLARE_IMAGE_EXTENSIONS = ['png', 'jpg', 'jpeg', 'jfif', 'gif', 'webp', 'avif', 'heic', 'heif', 'tif', 'tiff', 'svg'];
 
   const url = new URL(request.url);
-  const parsedImage = await parseImageUrl(url.pathname);
+  const imagePath = imageRequestPath(url, env.LIVE_PUBLIC_DOMAIN);
+  const parsedImage = await parseImageUrl(imagePath);
   const bucket = env.R2_IMAGES_BUCKET;
 
   if (!parsedImage) {
@@ -119,7 +145,7 @@ export async function handleImageRequest(request: Request, env: Env): Promise<Re
     if (env.UPLOAD_FROM_SOURCE && imageResponse.status === 404 && await isImageMissing(env, id)) {
       const sourceUrl = appendImagePath(env.LIVE_SOURCE_URL, `${originalPath}.${extension}`);
       await uploadToCloudflareImages(env, sourceUrl, id);
-      return Response.redirect(appendImagePath(env.LIVE_PUBLIC_DOMAIN, url.pathname.slice(1)), 302);
+      return Response.redirect(appendImagePath(env.LIVE_PUBLIC_DOMAIN, imagePath.slice(1)), 302);
     }
 
     throw new CloudflareApiError('Failed to fetch image variant', imageResponse.status, await imageResponse.text());
@@ -202,7 +228,8 @@ export async function handleDeleteRequest(request: Request, env: Env): Promise<R
     });
   }
 
-  const parsedImage = await parseImageUrl(new URL(request.url).pathname);
+  const url = new URL(request.url);
+  const parsedImage = await parseImageUrl(imageRequestPath(url, env.LIVE_PUBLIC_DOMAIN));
   if (!parsedImage || !parsedImage.id) {
     return new Response('Invalid image URL', { status: 400 });
   }
