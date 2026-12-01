@@ -1,7 +1,23 @@
-const { spawn } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { parse } = require('dotenv');
+
+const project = path.resolve(__dirname, '../..');
+let temp;
+
+beforeEach(() => {
+  temp = fs.mkdtempSync(path.join(os.tmpdir(), 'worker-init-'));
+  for (const file of ['init-config.js', 'update-config.js', 'wrangler.toml.tpl']) {
+    fs.copyFileSync(path.join(project, file), path.join(temp, file));
+  }
+  fs.symlinkSync(path.join(project, 'node_modules'), path.join(temp, 'node_modules'), 'junction');
+});
+
+afterEach(() => {
+  fs.rmSync(temp, { recursive: true, force: true });
+});
 
 function runInit(cwd, answers) {
   return new Promise((resolve, reject) => {
@@ -29,28 +45,64 @@ function runInit(cwd, answers) {
   });
 }
 
-it('keeps existing config files when init receives an invalid rate-limit namespace', async () => {
-  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'worker-init-'));
-  try {
-    for (const file of ['init-config.js', 'update-config.js', 'wrangler.toml.tpl']) {
-      fs.copyFileSync(path.join(__dirname, '../..', file), path.join(temp, file));
-    }
-    const previousEnv = 'WORKER_NAME=existing-worker\n';
-    const previousToml = 'name = "existing-worker"\n';
-    fs.writeFileSync(path.join(temp, '.env'), previousEnv);
-    fs.writeFileSync(path.join(temp, 'wrangler.toml'), previousToml);
+it.each([
+  ['rate-limit namespace', 'https://images.example', 'false', 'yes', 'invalid-namespace',
+    'RATELIMIT_ENABLED=true requires RATE_LIMIT_NAMESPACE_ID'],
+  ['public URL', 'not-a-url', 'false', 'no', null, 'LIVE_PUBLIC_DOMAIN must be an absolute HTTP(S) URL'],
+  ['upload flag', 'https://images.example', 'yes', 'no', null, 'UPLOAD_FROM_SOURCE must be true or false'],
+  ['rate-limit answer', 'https://images.example', 'false', 'probably', null, 'RATELIMIT_ENABLED must be true or false'],
+])('keeps existing config files when init receives an invalid %s', async (_label, publicUrl, upload, rateLimit, namespace, error) => {
+  const previousEnv = 'WORKER_NAME=existing-worker\n';
+  const previousToml = 'name = "existing-worker"\n';
+  fs.writeFileSync(path.join(temp, '.env'), previousEnv);
+  fs.writeFileSync(path.join(temp, 'wrangler.toml'), previousToml);
 
-    const result = await runInit(temp, [
-      'new-worker', 'images', 'account-id', 'account-hash',
-      'https://origin.example', 'https://images.example', 'cache', 'false',
-      'yes', 'invalid-namespace',
-    ]);
+  const result = await runInit(temp, [
+    'new-worker', 'images', 'account-id', 'account-hash',
+    'https://origin.example', publicUrl, 'cache', upload, rateLimit,
+    ...(namespace ? [namespace] : []),
+  ]);
 
-    expect(result.code).toBe(1);
-    expect(result.stderr).toContain('RATELIMIT_ENABLED=true requires RATE_LIMIT_NAMESPACE_ID');
-    expect(fs.readFileSync(path.join(temp, '.env'), 'utf8')).toBe(previousEnv);
-    expect(fs.readFileSync(path.join(temp, 'wrangler.toml'), 'utf8')).toBe(previousToml);
-  } finally {
-    fs.rmSync(temp, { recursive: true, force: true });
+  expect(result.code).toBe(1);
+  expect(result.stderr).toContain(error);
+  expect(fs.readFileSync(path.join(temp, '.env'), 'utf8')).toBe(previousEnv);
+  expect(fs.readFileSync(path.join(temp, 'wrangler.toml'), 'utf8')).toBe(previousToml);
+});
+
+it('writes identical Wrangler config through init and update-config', async () => {
+  const result = await runInit(temp, [
+    'new-worker', 'images', 'account-id', 'account-hash',
+    'https://origin.example', 'https://images.example', 'cache#images', 'false', 'yes', '1001',
+  ]);
+
+  expect(result.code).toBe(0);
+  const env = parse(fs.readFileSync(path.join(temp, '.env')));
+  const tomlPath = path.join(temp, 'wrangler.toml');
+  const initialConfig = fs.readFileSync(tomlPath, 'utf8');
+  expect(env.CACHE_KEY_PREFIX).toBe('cache#images');
+  expect(initialConfig).toContain('CACHE_KEY_PREFIX = "cache#images"');
+  expect(initialConfig).toContain('namespace_id = "1001"');
+
+  const updateEnv = { ...process.env };
+  for (const name of Object.keys(env)) {
+    delete updateEnv[name];
   }
+  const update = spawnSync(process.execPath, ['update-config.js'], {
+    cwd: temp,
+    env: updateEnv,
+    encoding: 'utf8',
+    timeout: 3000,
+  });
+  expect(update.status).toBe(0);
+  expect(fs.readFileSync(tomlPath, 'utf8')).toBe(initialConfig);
+
+  const invalidUpdate = spawnSync(process.execPath, ['update-config.js'], {
+    cwd: temp,
+    env: { ...updateEnv, UPLOAD_FROM_SOURCE: 'typo' },
+    encoding: 'utf8',
+    timeout: 3000,
+  });
+  expect(invalidUpdate.status).toBe(1);
+  expect(invalidUpdate.stderr).toContain('UPLOAD_FROM_SOURCE must be true or false');
+  expect(fs.readFileSync(tomlPath, 'utf8')).toBe(initialConfig);
 });

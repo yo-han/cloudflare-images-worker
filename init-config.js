@@ -1,82 +1,52 @@
-const readline = require('readline');
-const fs = require('fs');
-const path = require('path');
-const { renderWranglerToml } = require('./update-config');
+const fs = require('node:fs');
+const readline = require('node:readline/promises');
+const { parse } = require('dotenv');
+const { REQUIRED_FIELDS, WRANGLER_PATH, renderConfig } = require('./update-config');
 
-const rl = readline.createInterface({
-  input: process.stdin,
-  output: process.stdout
-});
-
-const envVariables = [
-  { name: 'WORKER_NAME', description: 'The name of your Cloudflare Worker' },
-  { name: 'BUCKET', description: 'The name of your Cloudflare R2 bucket' },
-  { name: 'ACCOUNT_ID', description: 'Your Cloudflare account ID' },
-  { name: 'ACCOUNT_HASH', description: 'Your Cloudflare account hash' },
-  { name: 'LIVE_SOURCE_URL', description: 'The live source URL (e.g., https://cdn.example.com/path/)' },
-  { name: 'LIVE_PUBLIC_DOMAIN', description: 'The live public domain (e.g., https://cf.example.com)' },
-  { name: 'CACHE_KEY_PREFIX', description: 'Cache key prefix' },
-  { name: 'UPLOAD_FROM_SOURCE', description: 'Upload from source (true/false)' }
-];
-
-const envValues = {};
-
-function askQuestion(variable) {
-  return new Promise((resolve) => {
-    rl.question(`Enter ${variable.description} (${variable.name}): `, (answer) => {
-      envValues[variable.name] = answer;
-      resolve();
-    });
-  });
-}
-
-function askYesNoQuestion(question) {
-  return new Promise((resolve) => {
-    rl.question(`${question} (yes/no): `, (answer) => {
-      resolve(answer.toLowerCase() === 'yes');
-    });
-  });
-}
-
-async function askQuestions() {
-  for (const variable of envVariables) {
-    await askQuestion(variable);
+function formatEnvLine(name, value) {
+  for (const quote of ['', "'", '"', '`']) {
+    const line = name + '=' + quote + value + quote;
+    if (parse(line)[name] === value) {
+      return line;
+    }
   }
-  
-  // Ask about rate limiting
-  const enableRateLimit = await askYesNoQuestion('Do you want to enable rate limiting?');
-  envValues.RATELIMIT_ENABLED = enableRateLimit ? 'true' : 'false';
-  if (enableRateLimit) {
-    await askQuestion({
-      name: 'RATE_LIMIT_NAMESPACE_ID',
-      description: 'A unique positive integer for your Cloudflare rate limit namespace (e.g., 1001)'
-    });
-  }
-}
-
-function writeEnvFile() {
-  const envContent = Object.entries(envValues)
-    .map(([key, value]) => `${key}=${value}`)
-    .join('\n');
-
-  fs.writeFileSync('.env', envContent);
-  console.log('.env file has been created successfully.');
+  throw new Error(name + ' cannot be saved in .env');
 }
 
 async function init() {
-  console.log('Welcome to the Cloudflare Worker configuration setup!');
-  await askQuestions();
+  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    console.log('Welcome to the Cloudflare Worker configuration setup!');
+    const values = {};
+    for (const [name, description] of REQUIRED_FIELDS) {
+      values[name] = (await rl.question('Enter ' + description + ' (' + name + '): ')).trim();
+    }
+    values.UPLOAD_FROM_SOURCE = (await rl.question('Upload from source (true/false): ')).trim();
 
-  const tomlPath = path.join(__dirname, 'wrangler.toml');
-  const template = fs.readFileSync(`${tomlPath}.tpl`, 'utf8');
-  const toml = renderWranglerToml(template, envValues);
+    const rateLimit = (await rl.question('Do you want to enable rate limiting? (yes/no): ')).trim().toLowerCase();
+    values.RATELIMIT_ENABLED = rateLimit;
+    if (rateLimit === 'yes' || rateLimit === 'no') {
+      values.RATELIMIT_ENABLED = String(rateLimit === 'yes');
+    }
+    if (values.RATELIMIT_ENABLED === 'true') {
+      values.RATE_LIMIT_NAMESPACE_ID = (await rl.question('Enter the rate limit namespace ID: ')).trim();
+    }
 
-  writeEnvFile();
-  fs.writeFileSync(tomlPath, toml);
-  console.log('wrangler.toml has been updated successfully.');
-  console.log('Configuration complete. You can now build and deploy your worker.');
-  console.log('Set the Cloudflare API token as a Worker secret: npx wrangler secret put API_TOKEN (see the README when upgrading from a plain variable)');
-  rl.close();
+    const toml = renderConfig(values);
+    const env = Object.entries(values).map(([name, value]) => formatEnvLine(name, value)).join('\n');
+
+    fs.writeFileSync('.env', env + '\n');
+    fs.writeFileSync(WRANGLER_PATH, toml);
+    console.log('.env file has been created successfully.');
+    console.log('wrangler.toml has been updated successfully.');
+    console.log('Configuration complete. You can now build and deploy your worker.');
+    console.log('Set the Cloudflare API token as a Worker secret: npx wrangler secret put API_TOKEN (see the README when upgrading from a plain variable)');
+  } finally {
+    rl.close();
+  }
 }
 
-init();
+init().catch((error) => {
+  console.error(error.message);
+  process.exitCode = 1;
+});
