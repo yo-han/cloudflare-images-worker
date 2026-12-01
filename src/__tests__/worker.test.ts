@@ -88,6 +88,35 @@ describe('handleImageRequest', () => {
     expect(await response.text()).toBe('Invalid image URL');
   });
 
+  it('preserves R2 HTTP metadata when serving a cached image', async () => {
+    const headers = {
+      'Content-Type': 'image/png',
+      'Cache-Control': 'max-age=300',
+      'Content-Disposition': 'inline',
+      'Content-Language': 'nl',
+      Expires: 'Tue, 01 Jan 2030 00:00:00 GMT',
+    };
+    (mockEnv.R2_IMAGES_BUCKET.get as jest.Mock).mockResolvedValue({
+      body: 'cached image',
+      uploaded: new Date(),
+      httpMetadata: { contentType: 'image/png', cacheControl: 'max-age=300' },
+      writeHttpMetadata(target: Headers) {
+        for (const [name, value] of Object.entries(headers)) {
+          target.set(name, value);
+        }
+      },
+    });
+
+    const response = await worker.fetch(new Request('https://worker.dev/cached.png'), mockEnv);
+
+    expect(response.headers.get('x-r2-cache')).toBe('HIT');
+    expect(await response.text()).toBe('cached image');
+    for (const [name, value] of Object.entries(headers)) {
+      expect(response.headers.get(name)).toBe(value);
+    }
+    expect(fetchMock()).not.toHaveBeenCalled();
+  });
+
   it('should attempt to fetch from cache first', async () => {
     await handleImageRequest(mockRequest, mockEnv);
     expect(mockEnv.R2_IMAGES_BUCKET.get).toHaveBeenCalled();
