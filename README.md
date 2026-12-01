@@ -102,8 +102,14 @@ https://cdn.example.com/id-variant.extension
 
 **Other requests:**
 
-- `DELETE /<id>.<ext>` removes every cached R2 variant of that image (`<CACHE_KEY_PREFIX>/<id>/*`). It clears only the R2 cache: the next GET fetches the variant from Cloudflare Images again. Use it after the image in Cloudflare Images has been replaced or its variants changed. While Cloudflare Images still holds the image, a GET does not read `LIVE_SOURCE_URL`, so a changed source file is not picked up by a purge alone.
+- `DELETE /<id>.<ext>` removes every cached R2 variant of that image (`<CACHE_KEY_PREFIX>/v2/<id>/*`). It clears only the R2 cache: the next GET fetches the variant from Cloudflare Images again. Use it after the image in Cloudflare Images has been replaced or its variants changed. While Cloudflare Images still holds the image, a GET does not read `LIVE_SOURCE_URL`, so a changed source file is not picked up by a purge alone.
 - `GET /robots.txt` returns an empty 200.
+
+**Upgrading the image cache:** The Worker reads and purges the `v2` namespace only. Older
+cache objects may contain original uploads with metadata even under numeric variant keys.
+The first request for each variant after upgrading fetches it from Cloudflare Images and
+warms the new cache. Legacy objects remain in R2 until you remove them separately.
+Keep the `2048x0` Cloudflare Images variant configured with metadata set to None.
 
 
 
