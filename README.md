@@ -6,7 +6,7 @@ To prevent exorbitant Cloudflare bills, I developed this worker after several un
 
 - For each request, the worker checks if the image is available in your Cloudflare R2 bucket in the requested variation.
 - If not found, it requests the original from your Cloudflare Images account, resizes it, and stores it in the R2 bucket. This eliminates the need for future resizing of the same image.
-- If the original is missing from the Images account, the worker attempts to upload it using a live source URL that matches the requested image.
+- If variant delivery returns 404 and the Images API confirms that the image is missing, the Worker can upload it from its configured live source URL. An existing image with an unavailable variant is not uploaded again.
 
 This approach significantly reduces the number of image transformations performed by Cloudflare, thereby minimizing costs while still leveraging Cloudflare's powerful image resizing capabilities. 
 
@@ -105,7 +105,9 @@ The worker will fetch the image from your source URL, cache it in R2, and serve 
 ### Image IDs and migration
 
 Simple IDs containing only letters, digits, hyphens and underscores keep their
-Cloudflare Images ID. For other image paths, the ID is `~p_` plus the first
+Cloudflare Images ID. The names `batch_token`, `keys`, `stats` and `variants`
+use the hashed ID because Cloudflare reserves their API routes.
+For these names and other image paths, the ID is `~p_` plus the first
 20 bytes of the SHA-256 digest encoded as unpadded base64url. The digest input
 is the path stem without a leading slash, extension or variant suffix. Each
 segment is percent-encoded separately. GET and purge use the same ID. As before,
@@ -115,8 +117,8 @@ The final `-WxH` suffix is reserved for variants, including when its characters
 are percent-encoded. For a literal filename such as `ridge-200x150.png`, append
 an explicit variant, for example `ridge-200x150-2048x0.png`.
 
-For an existing image with an ID produced by flattening a nested path or
-replacing punctuation, re-import it under the new ID. If source uploads are
+Re-import existing images with a reserved ID or with an ID produced by flattening
+a nested path or replacing punctuation under the new ID. If source uploads are
 enabled and the file is available at its original path, the Worker can populate
 the new ID on demand. The Worker does not fall back to the ambiguous legacy ID.
 If a previously flattened ID also belongs to a simple path, verify the existing

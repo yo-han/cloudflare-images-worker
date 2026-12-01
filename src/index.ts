@@ -2,33 +2,10 @@ import { Env, ParsedImageUrl } from './types';
 import { RateLimiter } from './rateLimiter';
 import { CONFIG } from './config';
 import { cacheStrategy } from './cacheStrategy';
+import { CloudflareApiError, isImageMissing, uploadToCloudflareImages } from './cloudflareImages';
 
-/**
- * Uploads an image to Cloudflare Images.
- * @param {Env} env - The environment variables.
- * @param {string} sourceUrl - The source URL of the image.
- * @param {string} id - The ID to assign to the image.
- * @returns {Promise<Response>} The upload response.
- * @throws {CloudflareApiError} If the upload fails.
- */
-async function uploadToCloudflareImages(env: Env, sourceUrl: string, id: string): Promise<Response> {
-  const url = `${CONFIG.CLOUDFLARE_API_BASE}/accounts/${env.ACCOUNT_ID}/images/v1`;
-  const formData = new FormData();
-  formData.append('url', sourceUrl);
-  formData.append('id', id);
-
-  const response = await fetch(url, {
-    method: 'POST',
-    headers: { 'Authorization': `Bearer ${env.API_TOKEN}` },
-    body: formData,
-  });
-
-  if (!response.ok) {
-    throw new CloudflareApiError('Failed to upload image', response.status, await response.text());
-  }
-
-  return response;
-}
+// These Cloudflare Images v1 routes share the image-details URL namespace.
+const RESERVED_IMAGE_IDS = new Set(['batch_token', 'keys', 'stats', 'variants']);
 
 function canonicalImagePath(path: string): string | null {
   try {
@@ -61,7 +38,7 @@ async function parseImageUrl(pathname: string): Promise<ParsedImageUrl | null> {
   }
 
   let id = originalPath;
-  if (!/^[a-zA-Z0-9_-]+$/.test(originalPath)) {
+  if (!/^[a-zA-Z0-9_-]+$/.test(originalPath) || RESERVED_IMAGE_IDS.has(originalPath)) {
     const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(originalPath));
     const bytes = new Uint8Array(digest, 0, 20);
     const hash = btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
@@ -139,15 +116,10 @@ export async function handleImageRequest(request: Request, env: Env): Promise<Re
 
     // No fallback to the original upload (`/images/v1/<id>/blob`) on a failed
     // variant: it returns the uploaded bytes unmodified.
-    if (env.UPLOAD_FROM_SOURCE) {
+    if (env.UPLOAD_FROM_SOURCE && imageResponse.status === 404 && await isImageMissing(env, id)) {
       const sourceUrl = appendImagePath(env.LIVE_SOURCE_URL, `${originalPath}.${extension}`);
-      const uploadResponse = await uploadToCloudflareImages(env, sourceUrl, id);
-
-      if (uploadResponse.ok) {
-        return Response.redirect(appendImagePath(env.LIVE_PUBLIC_DOMAIN, url.pathname.slice(1)), 302);
-      } else {
-        throw new CloudflareApiError('Failed to fetch and upload image', uploadResponse.status, await uploadResponse.text());
-      }
+      await uploadToCloudflareImages(env, sourceUrl, id);
+      return Response.redirect(appendImagePath(env.LIVE_PUBLIC_DOMAIN, url.pathname.slice(1)), 302);
     }
 
     throw new CloudflareApiError('Failed to fetch image variant', imageResponse.status, await imageResponse.text());
@@ -274,13 +246,6 @@ export default {
 };
 
 // Custom error classes
-class CloudflareApiError extends Error {
-  constructor(message: string, public status: number, public responseBody: string) {
-    super(message);
-    this.name = 'CloudflareApiError';
-  }
-}
-
 class RateLimitError extends Error {
   constructor(message: string) {
     super(message);
