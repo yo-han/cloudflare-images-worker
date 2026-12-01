@@ -15,13 +15,13 @@ const REQUIRED_FIELDS = [
 ];
 
 const EXAMPLE_URLS = {
-  LIVE_SOURCE_URL: 'https://cdn.example.com/path/',
-  LIVE_PUBLIC_DOMAIN: 'https://cf.example.com/',
+  LIVE_SOURCE_URL: 'https://cdn.example.com/path',
+  LIVE_PUBLIC_DOMAIN: 'https://cf.example.com',
 };
 
 function readBoolean(env, name) {
   const value = env[name]?.trim();
-  if (value === undefined || value === 'false') {
+  if (!value || value === 'false') {
     return false;
   }
   if (value === 'true') {
@@ -45,7 +45,7 @@ function validateConfig(env) {
     if (!/^https?:\/\//i.test(value) || !URL.canParse(value)) {
       throw new Error(name + ' must be an absolute HTTP(S) URL');
     }
-    if (new URL(value).href === example) {
+    if (new URL(value).href.replace(/\/+$/, '') === example) {
       throw new Error(name + ' must replace the example URL');
     }
   }

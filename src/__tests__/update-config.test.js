@@ -81,6 +81,7 @@ describe('renderWranglerToml', () => {
     ['BUCKET', '<bucket_name>', 'BUCKET is required'],
     ['LIVE_SOURCE_URL', 'ftp://source.example', 'LIVE_SOURCE_URL must be an absolute HTTP(S) URL'],
     ['LIVE_SOURCE_URL', 'https://cdn.example.com/path/', 'LIVE_SOURCE_URL must replace the example URL'],
+    ['LIVE_SOURCE_URL', 'https://cdn.example.com/path', 'LIVE_SOURCE_URL must replace the example URL'],
     ['LIVE_PUBLIC_DOMAIN', 'images.example', 'LIVE_PUBLIC_DOMAIN must be an absolute HTTP(S) URL'],
     ['RATELIMIT_ENABLED', 'tru', 'RATELIMIT_ENABLED must be true or false'],
     ['UPLOAD_FROM_SOURCE', 'yes', 'UPLOAD_FROM_SOURCE must be true or false'],
@@ -88,12 +89,12 @@ describe('renderWranglerToml', () => {
     expect(() => renderWranglerToml(template, { ...baseEnv, [key]: value })).toThrow(message);
   });
 
-  it('keeps omitted optional switches disabled', () => {
+  it.each([undefined, ''])('keeps optional switches disabled when their value is %p', (value) => {
     const toml = renderWranglerToml(template, {
       ...baseEnv,
       RATE_LIMIT_NAMESPACE_ID: undefined,
-      RATELIMIT_ENABLED: undefined,
-      UPLOAD_FROM_SOURCE: undefined,
+      RATELIMIT_ENABLED: value,
+      UPLOAD_FROM_SOURCE: value,
     });
 
     expect(toml).toContain('RATELIMIT_ENABLED = false');

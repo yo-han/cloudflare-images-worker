@@ -1,5 +1,5 @@
 const fs = require('node:fs');
-const readline = require('node:readline/promises');
+const readline = require('node:readline');
 const { parse } = require('dotenv');
 const { REQUIRED_FIELDS, WRANGLER_PATH, renderConfig } = require('./update-config');
 
@@ -15,21 +15,32 @@ function formatEnvLine(name, value) {
 
 async function init() {
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+  const answers = rl[Symbol.asyncIterator]();
+  async function ask(prompt) {
+    rl.setPrompt(prompt);
+    rl.prompt();
+    const answer = await answers.next();
+    if (answer.done) {
+      throw new Error('Configuration setup ended before all settings were entered');
+    }
+    return answer.value.trim();
+  }
+
   try {
     console.log('Welcome to the Cloudflare Worker configuration setup!');
     const values = {};
     for (const [name, description] of REQUIRED_FIELDS) {
-      values[name] = (await rl.question('Enter ' + description + ' (' + name + '): ')).trim();
+      values[name] = await ask('Enter ' + description + ' (' + name + '): ');
     }
-    values.UPLOAD_FROM_SOURCE = (await rl.question('Upload from source (true/false): ')).trim();
+    values.UPLOAD_FROM_SOURCE = await ask('Upload from source (true/false, default false): ');
 
-    const rateLimit = (await rl.question('Do you want to enable rate limiting? (yes/no): ')).trim().toLowerCase();
+    const rateLimit = (await ask('Do you want to enable rate limiting? (yes/no, default no): ')).toLowerCase();
     values.RATELIMIT_ENABLED = rateLimit;
     if (rateLimit === 'yes' || rateLimit === 'no') {
       values.RATELIMIT_ENABLED = String(rateLimit === 'yes');
     }
     if (values.RATELIMIT_ENABLED === 'true') {
-      values.RATE_LIMIT_NAMESPACE_ID = (await rl.question('Enter the rate limit namespace ID: ')).trim();
+      values.RATE_LIMIT_NAMESPACE_ID = await ask('Enter the rate limit namespace ID: ');
     }
 
     const toml = renderConfig(values);

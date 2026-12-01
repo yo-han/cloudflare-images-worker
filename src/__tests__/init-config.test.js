@@ -106,3 +106,30 @@ it('writes identical Wrangler config through init and update-config', async () =
   expect(invalidUpdate.stderr).toContain('UPLOAD_FROM_SOURCE must be true or false');
   expect(fs.readFileSync(tomlPath, 'utf8')).toBe(initialConfig);
 });
+
+it('disables both optional features when their prompts are left blank', async () => {
+  const result = await runInit(temp, [
+    'new-worker', 'images', 'account-id', 'account-hash',
+    'https://origin.example', 'https://images.example', 'cache', '', '',
+  ]);
+
+  expect(result.code).toBe(0);
+  const config = fs.readFileSync(path.join(temp, 'wrangler.toml'), 'utf8');
+  expect(config).toContain('UPLOAD_FROM_SOURCE = false');
+  expect(config).toContain('RATELIMIT_ENABLED = false');
+  expect(config).not.toContain('[[ratelimits]]');
+});
+
+it('fails without writing config when interactive input closes early', () => {
+  const result = spawnSync(process.execPath, ['init-config.js'], {
+    cwd: temp,
+    input: '',
+    encoding: 'utf8',
+    timeout: 3000,
+  });
+
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain('Configuration setup ended before all settings were entered');
+  expect(fs.existsSync(path.join(temp, '.env'))).toBe(false);
+  expect(fs.existsSync(path.join(temp, 'wrangler.toml'))).toBe(false);
+});
