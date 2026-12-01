@@ -70,6 +70,7 @@ describe('handleImageRequest', () => {
   beforeEach(() => {
     mockEnv = {
       R2_IMAGES_BUCKET: {
+        head: jest.fn().mockResolvedValue(null),
         get: jest.fn().mockResolvedValue(null),
         put: jest.fn(),
       } as unknown as R2Bucket,
@@ -516,6 +517,8 @@ describe('handleImageRequest', () => {
 
       expect(response.status).toBe(401);
       expect(response.headers.get('WWW-Authenticate')).toBe('Bearer');
+      expect(mockEnv.R2_IMAGES_BUCKET.head).not.toHaveBeenCalled();
+      expect(mockEnv.R2_IMAGES_BUCKET.put).not.toHaveBeenCalled();
       expect(bucket().list).not.toHaveBeenCalled();
       expect(bucket().delete).not.toHaveBeenCalled();
     });
@@ -547,8 +550,8 @@ describe('handleImageRequest', () => {
       expect(await response.text()).toBe('All variants deleted successfully');
       // Trailing slash: `hill-view/` must not also match `hill-view-south/`.
       expect(bucket().list.mock.calls).toEqual([
-        [{ prefix: `${CACHE_KEY_PREFIX}/v2/hill-view/` }],
-        [{ prefix: `${CACHE_KEY_PREFIX}/v2/hill-view/`, cursor: 'page-2' }],
+        [{ prefix: `${CACHE_KEY_PREFIX}/v2/hill-view/`, delimiter: '/' }],
+        [{ prefix: `${CACHE_KEY_PREFIX}/v2/hill-view/`, delimiter: '/', cursor: 'page-2' }],
       ]);
       expect(bucket().delete.mock.calls).toEqual([
         [[`${CACHE_KEY_PREFIX}/v2/hill-view/200x150`, `${CACHE_KEY_PREFIX}/v2/hill-view/2048x0`]],
@@ -563,8 +566,52 @@ describe('handleImageRequest', () => {
       const response = await purge('/hill-view-200x150.png');
 
       expect(response.status).toBe(200);
-      expect(bucket().list.mock.calls).toEqual([[{ prefix: `${CACHE_KEY_PREFIX}/v2/hill-view/` }]]);
+      expect(bucket().list.mock.calls).toEqual([[{ prefix: `${CACHE_KEY_PREFIX}/v2/hill-view/`, delimiter: '/' }]]);
       expect(bucket().delete).not.toHaveBeenCalled();
+    });
+
+    it('does not serve a cache fill that finishes after a successful purge', async () => {
+      const objects = new Map<string, { body: string; customMetadata?: Record<string, string> }>();
+      Object.assign(mockEnv.R2_IMAGES_BUCKET, {
+        head: jest.fn(async (key: string) => objects.get(key) ?? null),
+        get: jest.fn(async (key: string) => {
+          const value = objects.get(key);
+          return value ? { ...value, uploaded: new Date(), writeHttpMetadata() {} } : null;
+        }),
+        put: jest.fn(async (key: string, value: ArrayBuffer | string, options?: R2PutOptions) => {
+          const body = typeof value === 'string' ? value : new TextDecoder().decode(value);
+          objects.set(key, { body, customMetadata: options?.customMetadata });
+          return { key };
+        }),
+        list: jest.fn().mockResolvedValue({ objects: [], truncated: false }),
+      });
+
+      let finishDelivery!: (response: Response) => void;
+      const oldVariant = new Promise<Response>((resolve) => { finishDelivery = resolve; });
+      let signalStart!: () => void;
+      const deliveryStarted = new Promise<void>((resolve) => { signalStart = resolve; });
+      fetchMock().mockImplementationOnce(() => {
+        signalStart();
+        return oldVariant;
+      }).mockResolvedValueOnce(new Response('new variant'));
+
+      const request = () => new Request('https://worker.dev/ridge.png');
+      const pending = workerFetch(request());
+      await deliveryStarted;
+      try {
+        expect((await purge('/ridge.png')).status).toBe(200);
+      } finally {
+        finishDelivery(new Response('old variant'));
+        await pending;
+      }
+
+      const refreshed = await workerFetch(request());
+      expect(await refreshed.text()).toBe('new variant');
+      expect(refreshed.headers.get('x-r2-cache')).toBe('MISS');
+      const cached = await workerFetch(request());
+      expect(await cached.text()).toBe('new variant');
+      expect(cached.headers.get('x-r2-cache')).toBe('HIT');
+      expect(fetchMock()).toHaveBeenCalledTimes(2);
     });
 
     it('purges a nested path without touching its former flattened cache prefix', async () => {
@@ -578,7 +625,7 @@ describe('handleImageRequest', () => {
       const deleted = await purge('/north/ridge.png');
 
       expect(deleted.status).toBe(200);
-      expect(bucket().list).toHaveBeenCalledWith({ prefix: nestedPrefix });
+      expect(bucket().list).toHaveBeenCalledWith({ prefix: nestedPrefix, delimiter: '/' });
       expect(nestedPrefix).not.toBe(`${CACHE_KEY_PREFIX}/v2/north-ridge/`);
       expect(bucket().delete).toHaveBeenCalledWith([writtenKey]);
     });
@@ -591,7 +638,7 @@ describe('handleImageRequest', () => {
       expect(bucket().list).not.toHaveBeenCalled();
     });
 
-    it('returns 500 and logs the prefix when R2 fails during a DELETE', async () => {
+    it('returns 500 and logs the image and cache prefix when R2 fails during a DELETE', async () => {
       bucket().list.mockRejectedValueOnce(new Error('R2 unavailable'));
 
       const response = await purge('/hill-view.png');
@@ -599,7 +646,7 @@ describe('handleImageRequest', () => {
       expect(response.status).toBe(500);
       expect(console.error).toHaveBeenCalledWith(
         'Error deleting variants:',
-        expect.objectContaining({ prefix: `${CACHE_KEY_PREFIX}/v2/hill-view/` })
+        expect.objectContaining({ imageId: 'hill-view', cachePrefix: CACHE_KEY_PREFIX })
       );
     });
 
