@@ -109,6 +109,17 @@ https://cdn.example.com/id-variant.extension
 
 ## Development
 
+Jest 30.5.2 and its coverage dependencies still request vulnerable glob/minimatch
+major versions. The npm overrides in `package.json` select glob 14.0.7+ for glob
+9–14.0.6 and minimatch 11.0.10+ for minimatch 7–11.0.9, addressing
+[GHSA-3g3m-2fjr-6pw4](https://github.com/advisories/GHSA-3g3m-2fjr-6pw4),
+[GHSA-qxr8-q827-836c](https://github.com/advisories/GHSA-qxr8-q827-836c), and
+[GHSA-g3hv-75wg-m249](https://github.com/advisories/GHSA-g3hv-75wg-m249).
+Older, unaffected major versions and future patched releases are outside these overrides. Remove the overrides
+when upstream dependency ranges accept patched versions; verify `npm audit`,
+`npm test -- --runInBand`, and `npm run test:coverage -- --runInBand` when updating
+them. These packages are development tools and are not bundled into the Worker.
+
 To run the worker locally for development:
 
 ```
