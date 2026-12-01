@@ -102,6 +102,29 @@ https://your-worker-subdomain.workers.dev/<id>-<variant>.png
 
 The worker will fetch the image from your source URL, cache it in R2, and serve it through Cloudflare's CDN.
 
+### Image IDs and migration
+
+Simple IDs containing only letters, digits, hyphens and underscores keep their
+Cloudflare Images ID. For other image paths, the ID is `~p_` plus the first
+20 bytes of the SHA-256 digest encoded as unpadded base64url. The digest input
+is the path stem without a leading slash, extension or variant suffix. Each
+segment is percent-encoded separately. GET and purge use the same ID. As before,
+the extension identifies the source format and is not part of the Images ID.
+
+For an existing image with an ID produced by flattening a nested path or
+replacing punctuation, re-import it under the new ID. If source uploads are
+enabled and the file is available at its original path, the Worker can populate
+the new ID on demand. The Worker does not fall back to the ambiguous legacy ID.
+If a previously flattened ID also belongs to a simple path, verify the existing
+Cloudflare Images object for that simple path and purge its cached variants after
+replacing any incorrect object.
+
+To compute a custom ID for a decoded path stem such as `north/ridge`:
+
+```sh
+node -e 'const { createHash } = require("node:crypto"); const stem = process.argv[1].split("/").map(encodeURIComponent).join("/"); console.log("~p_" + createHash("sha256").update(stem).digest().subarray(0, 20).toString("base64url"));' 'north/ridge'
+```
+
 **Response:**
 
 The image response will be a binary if it is found on R2 or Cloudflare Images. If it's needed to be uploaded from the source url you will be redirect to the new path of the image on your configured live domain:
