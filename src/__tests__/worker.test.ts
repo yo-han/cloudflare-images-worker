@@ -287,6 +287,7 @@ describe('handleImageRequest', () => {
     ['image still missing', () => missingImage()],
     ['generic 404', () => new Response('Not Found', { status: 404 })],
     ['another image', () => Response.json({ success: true, result: { id: 'other' } })],
+    ['a pending draft', () => Response.json({ success: true, result: { id: 'ridge', draft: true } })],
   ] as const)('leaves an upload conflict visible when the recheck reports %s', async (_label, details) => {
     fetchMock().mockResolvedValueOnce(new Response('missing variant', { status: 404 }))
       .mockResolvedValueOnce(missingImage())
@@ -298,6 +299,42 @@ describe('handleImageRequest', () => {
     expect(response.status).toBe(409);
     expect(response.headers.get('Location')).toBeNull();
     expect(fetchMock()).toHaveBeenCalledTimes(4);
+  });
+
+  it('preserves the original upload conflict if the metadata lookup fails', async () => {
+    fetchMock().mockResolvedValueOnce(new Response('missing variant', { status: 404 }))
+      .mockResolvedValueOnce(missingImage())
+      .mockResolvedValueOnce(new Response('conflict', { status: 409 }))
+      .mockResolvedValueOnce(new Response('temporarily unavailable', { status: 503 }));
+
+    const response = await worker.fetch(new Request('https://worker.dev/ridge.png'), mockEnv);
+
+    expect(response.status).toBe(409);
+    expect(response.headers.get('Location')).toBeNull();
+    expect(console.error).toHaveBeenCalledWith(
+      'Error confirming image after upload conflict:',
+      { imageId: 'ridge', error: expect.objectContaining({ status: 503 }) }
+    );
+  });
+
+  it('can confirm the image when the conflict body cannot be read', async () => {
+    const failure = new Error('conflict body interrupted');
+    const body = new ReadableStream({
+      start(controller) { controller.error(failure); },
+    });
+    fetchMock().mockResolvedValueOnce(new Response('missing variant', { status: 404 }))
+      .mockResolvedValueOnce(missingImage())
+      .mockResolvedValueOnce(new Response(body, { status: 409 }))
+      .mockResolvedValueOnce(Response.json({ success: true, result: { id: 'ridge' } }));
+
+    const response = await worker.fetch(new Request('https://worker.dev/ridge.png'), mockEnv);
+
+    expect(response.status).toBe(302);
+    expect(response.headers.get('Location')).toBe('https://mock-public.com/ridge.png');
+    expect(console.error).toHaveBeenCalledWith(
+      'Error reading image upload response:',
+      { imageId: 'ridge', status: 409, error: failure }
+    );
   });
 
   it('should handle CloudflareApiError when the variant is missing and the upload from source fails', async () => {

@@ -28,10 +28,10 @@ async function imageState(env: Env, id: string): Promise<ImageState> {
 
   const result = await response.json<{
     success?: unknown;
-    result?: { id?: unknown };
+    result?: { id?: unknown; draft?: unknown };
     errors?: unknown;
   }>().catch(() => null);
-  if (response.ok && result?.success === true && result.result?.id === id) {
+  if (response.ok && result?.success === true && result.result?.id === id && result.result.draft !== true) {
     return 'present';
   }
   if (response.status === 404 && result?.success === false && Array.isArray(result.errors) &&
@@ -58,12 +58,21 @@ export async function uploadToCloudflareImages(env: Env, sourceUrl: string, id: 
   });
 
   if (!response.ok) {
-    const uploadError = new CloudflareApiError('Failed to upload image', response.status, await response.text());
+    const body = await response.text().catch((error) => {
+      console.error('Error reading image upload response:', { imageId: id, status: response.status, error });
+      return '';
+    });
     // Both requests can observe absence before either upload completes.
-    if (response.status === 409 && await imageState(env, id) === 'present') {
-      return;
+    if (response.status === 409) {
+      const state = await imageState(env, id).catch((error) => {
+        console.error('Error confirming image after upload conflict:', { imageId: id, error });
+        return 'unknown';
+      });
+      if (state === 'present') {
+        return;
+      }
     }
-    throw uploadError;
+    throw new CloudflareApiError('Failed to upload image', response.status, body);
   }
   await response.body?.cancel();
 }
