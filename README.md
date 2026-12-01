@@ -155,6 +155,21 @@ Keep the `2048x0` Cloudflare Images variant configured with metadata set to None
 
 
 
+### R2 cache retention
+
+The Worker treats cached objects as expired 365 days after R2 recorded their
+upload. It fetches and caches a fresh variant when an expired object is requested.
+For storage cleanup even when images are no longer requested, configure an
+[R2 lifecycle rule](https://developers.cloudflare.com/r2/buckets/object-lifecycles/)
+that expires objects after 365 days. Scope the rule to
+`<CACHE_KEY_PREFIX>/v2/` so it does not affect unrelated data in the bucket.
+
+With `BUCKET` and `CACHE_KEY_PREFIX` set in your shell:
+
+```sh
+npx wrangler r2 bucket lifecycle add "$BUCKET" image-cache-v2 "${CACHE_KEY_PREFIX}/v2/" --expire-days 365
+```
+
 ## Development
 
 Jest 30.5.2 and its coverage dependencies still request vulnerable glob/minimatch
