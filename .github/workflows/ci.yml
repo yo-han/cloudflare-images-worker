@@ -44,7 +44,8 @@ jobs:
           LIVE_PUBLIC_DOMAIN: https://images.example.com
           BUCKET: ci-images
           CACHE_KEY_PREFIX: ci
-          RATELIMIT_ENABLED: 'false'
+          RATELIMIT_ENABLED: 'true'
+          RATE_LIMIT_NAMESPACE_ID: '1001'
           UPLOAD_FROM_SOURCE: 'false'
           WRANGLER_SEND_METRICS: 'false'
         run: npm run build

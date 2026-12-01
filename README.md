@@ -43,7 +43,6 @@ Before you begin, ensure you have met the following requirements:
 - A Cloudflare account with Workers and R2 enabled
 - Cloudflare API token with appropriate permissions
 - Cloudflare R2 bucket set up for image caching
-- Cloudflare KV namespace for rate limiting (if enabled)
 
 ## Installation
 
@@ -69,7 +68,16 @@ Before you begin, ensure you have met the following requirements:
 
 3. (Optional) Manually edit the `.env` file to adjust any settings.
 
-`KV_NAMESPACE_ID` is optional and only needed when `RATELIMIT_ENABLED=true`. Without it, `npm run update-config` leaves the KV binding out of `wrangler.toml`; with rate limiting enabled it refuses to render.
+Rate limiting is optional. To enable it, set `RATELIMIT_ENABLED=true` and
+`RATE_LIMIT_NAMESPACE_ID` to a positive integer unique within your Cloudflare
+account (for example `1001`). The Worker uses the native Cloudflare rate limiting
+binding with an approximate limit of 1,000 requests per IP per 60 seconds per
+Cloudflare location. When the feature is off, the generated config has no rate
+limiting binding.
+
+**Upgrading from KV rate limiting:** Replace `KV_NAMESPACE_ID` with
+`RATE_LIMIT_NAMESPACE_ID` in your configuration before deploying with rate limiting
+enabled. The new limiter does not use or migrate the old KV counters.
 
 `API_TOKEN` is a Worker secret and is never written to `wrangler.toml`. Set it with `npx wrangler secret put API_TOKEN`.
 

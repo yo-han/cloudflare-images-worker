@@ -1,15 +1,13 @@
 const fs = require('fs');
 const path = require('path');
 
-// The `kv_namespaces = [ ... ]` block in wrangler.toml.tpl, including the blank line after it.
-const KV_NAMESPACES_BLOCK = /^kv_namespaces = \[[\s\S]*?^\]\n\n?/m;
+const RATE_LIMIT_BINDING = /^# BEGIN RATE LIMIT BINDING\r?\n[\s\S]*?^# END RATE LIMIT BINDING\r?\n(?:\r?\n)?/m;
 
 /**
  * Renders wrangler.toml from the template and a set of configuration values.
  *
- * The KV namespace is only used for rate limiting. Without KV_NAMESPACE_ID the
- * binding is left out instead of deploying a literal `<kv_namespace_id>`, and
- * rate limiting without it is refused.
+ * The native rate limiting binding is included only when rate limiting is enabled.
+ * It requires a positive integer namespace ID.
  *
  * API_TOKEN is never rendered: it is a Worker secret (`wrangler secret put
  * API_TOKEN`). As a var it would sit in plaintext in wrangler.toml and the
@@ -20,18 +18,15 @@ const KV_NAMESPACES_BLOCK = /^kv_namespaces = \[[\s\S]*?^\]\n\n?/m;
  */
 function renderWranglerToml(template, env) {
   const rateLimitEnabled = env.RATELIMIT_ENABLED === 'true';
-  if (rateLimitEnabled && !env.KV_NAMESPACE_ID) {
-    throw new Error('RATELIMIT_ENABLED=true requires KV_NAMESPACE_ID');
+  const namespaceId = env.RATE_LIMIT_NAMESPACE_ID;
+  if (rateLimitEnabled && !/^[1-9]\d*$/.test(namespaceId ?? '')) {
+    throw new Error('RATELIMIT_ENABLED=true requires RATE_LIMIT_NAMESPACE_ID (a positive integer)');
   }
 
-  let toml = template;
-  if (!env.KV_NAMESPACE_ID) {
-    const withoutKv = toml.replace(KV_NAMESPACES_BLOCK, '');
-    if (withoutKv === toml) {
-      throw new Error('wrangler.toml.tpl has no kv_namespaces block to remove');
-    }
-    toml = withoutKv;
+  if (!RATE_LIMIT_BINDING.test(template)) {
+    throw new Error('wrangler.toml.tpl has no rate limiting binding block');
   }
+  let toml = rateLimitEnabled ? template : template.replace(RATE_LIMIT_BINDING, '');
 
   const replacements = {
     '<account_id>': env.ACCOUNT_ID,
@@ -41,7 +36,7 @@ function renderWranglerToml(template, env) {
     '<worker_name>': env.WORKER_NAME,
     '<bucket_name>': env.BUCKET,
     '<cachekey_prefix>': env.CACHE_KEY_PREFIX,
-    '<kv_namespace_id>': env.KV_NAMESPACE_ID,
+    '<rate_limit_namespace_id>': namespaceId,
     '<rate_limit>': rateLimitEnabled ? 'true' : 'false',
     '<upload_from_source>': env.UPLOAD_FROM_SOURCE === 'true' ? 'true' : 'false'
   };

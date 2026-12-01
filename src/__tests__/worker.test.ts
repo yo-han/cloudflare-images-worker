@@ -70,10 +70,6 @@ describe('handleImageRequest', () => {
       ACCOUNT_HASH,
       LIVE_SOURCE_URL: 'https://mock-source.com',
       LIVE_PUBLIC_DOMAIN: 'https://mock-public.com',
-      KV_STORE: {
-        get: jest.fn().mockResolvedValue(null),
-        put: jest.fn(),
-      } as unknown as KVNamespace,
       RATELIMIT_ENABLED: false,
       UPLOAD_FROM_SOURCE: true,
       CACHE_KEY_PREFIX,
@@ -398,12 +394,11 @@ describe('handleImageRequest', () => {
     });
   });
 
-  describe('KV binding', () => {
+  describe('rate limiting binding', () => {
     const requestWithIp = () =>
       new Request('https://worker.dev/hill-view-200x150.png', { headers: { 'CF-Connecting-IP': '203.0.113.7' } });
 
-    it('serves without a KV binding when rate limiting is off', async () => {
-      delete (mockEnv as Partial<Env>).KV_STORE;
+    it('serves without a rate limiting binding when rate limiting is off', async () => {
       routeFetch({ variantOk: true });
 
       const response = await handleImageRequest(requestWithIp(), mockEnv);
@@ -411,8 +406,7 @@ describe('handleImageRequest', () => {
       expect(response.status).toBe(200);
     });
 
-    it('fails loudly when rate limiting is on but no KV binding exists', async () => {
-      delete (mockEnv as Partial<Env>).KV_STORE;
+    it('fails loudly when rate limiting is on but no rate limiting binding exists', async () => {
       mockEnv.RATELIMIT_ENABLED = true;
       routeFetch({ variantOk: true });
 
@@ -422,19 +416,33 @@ describe('handleImageRequest', () => {
       expect(fetchMock()).not.toHaveBeenCalled();
       expect(console.error).toHaveBeenCalledWith(
         'Error processing request:',
-        expect.objectContaining({ message: 'RATELIMIT_ENABLED is true but no KV_STORE binding is configured' })
+        expect.objectContaining({ message: 'RATELIMIT_ENABLED is true but no RATE_LIMITER binding is configured' })
       );
     });
 
-    it('still rate limits through KV when it is bound', async () => {
+    it('allows an image burst below the limit and returns 429 when the binding denies the next request', async () => {
+      const limit = jest.fn()
+        .mockResolvedValueOnce({ success: true })
+        .mockResolvedValueOnce({ success: true })
+        .mockResolvedValueOnce({ success: false });
       mockEnv.RATELIMIT_ENABLED = true;
-      (mockEnv.KV_STORE!.get as unknown as jest.Mock).mockResolvedValue({ count: 1000, timestamp: Date.now() });
+      mockEnv.RATE_LIMITER = { limit };
       routeFetch({ variantOk: true });
 
-      const response = await handleImageRequest(requestWithIp(), mockEnv);
+      const allowed = await Promise.all([
+        worker.fetch(requestWithIp(), mockEnv),
+        worker.fetch(requestWithIp(), mockEnv),
+      ]);
+      const denied = await worker.fetch(requestWithIp(), mockEnv);
 
-      expect(response.status).toBe(429);
-      expect(fetchMock()).not.toHaveBeenCalled();
+      expect(allowed.map((response) => response.status)).toEqual([200, 200]);
+      expect(denied.status).toBe(429);
+      expect(limit.mock.calls).toEqual([
+        [{ key: 'mock-cache-key-prefix:203.0.113.7' }],
+        [{ key: 'mock-cache-key-prefix:203.0.113.7' }],
+        [{ key: 'mock-cache-key-prefix:203.0.113.7' }],
+      ]);
+      expect(fetchMock()).toHaveBeenCalledTimes(2);
     });
   });
 });
