@@ -70,6 +70,7 @@ describe('handleImageRequest', () => {
   beforeEach(() => {
     mockEnv = {
       R2_IMAGES_BUCKET: {
+        head: jest.fn().mockResolvedValue(null),
         get: jest.fn().mockResolvedValue(null),
         put: jest.fn(),
       } as unknown as R2Bucket,
@@ -125,9 +126,51 @@ describe('handleImageRequest', () => {
     expect(fetchMock()).not.toHaveBeenCalled();
   });
 
+  it.each(['unavailable', 'invalid'])('bypasses R2 when the image cache generation is %s', async (state) => {
+    const head = mockEnv.R2_IMAGES_BUCKET.head as jest.Mock;
+    if (state === 'unavailable') {
+      head.mockRejectedValueOnce(new Error('R2 metadata unavailable'));
+    } else {
+      head.mockResolvedValueOnce({ customMetadata: { generation: 'invalid' } });
+    }
+    routeFetch({ variantOk: true });
+
+    const response = await worker.fetch(new Request('https://worker.dev/ridge.png'), mockEnv);
+
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe(VARIANT_BYTES);
+    expect(response.headers.get('x-r2-cache')).toBe('MISS');
+    expect(mockEnv.R2_IMAGES_BUCKET.get).not.toHaveBeenCalled();
+    expect(mockEnv.R2_IMAGES_BUCKET.put).not.toHaveBeenCalled();
+    expect(console.error).toHaveBeenCalledWith(
+      'Error reading image cache generation:',
+      expect.objectContaining({ imageId: 'ridge', cachePrefix: CACHE_KEY_PREFIX })
+    );
+  });
+
   it('should attempt to fetch from cache first', async () => {
     await handleImageRequest(mockRequest, mockEnv);
     expect(mockEnv.R2_IMAGES_BUCKET.get).toHaveBeenCalled();
+  });
+
+  it('serves the Cloudflare variant when R2 cannot store it', async () => {
+    const failure = new Error('R2 write unavailable');
+    (mockEnv.R2_IMAGES_BUCKET.put as jest.Mock).mockRejectedValueOnce(failure);
+    fetchMock().mockResolvedValueOnce(new Response(VARIANT_BYTES, {
+      headers: { 'Content-Type': 'image/png', 'Cache-Control': 'max-age=300' },
+    }));
+
+    const response = await worker.fetch(new Request('https://worker.dev/ridge.png'), mockEnv);
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Content-Type')).toBe('image/png');
+    expect(response.headers.get('Cache-Control')).toBe('max-age=300');
+    expect(response.headers.get('x-r2-cache')).toBe('MISS');
+    expect(await response.text()).toBe(VARIANT_BYTES);
+    expect(console.error).toHaveBeenCalledWith('Error caching image variant:', {
+      key: `${CACHE_KEY_PREFIX}/v2/ridge/2048x0`, error: failure,
+    });
+    expect(fetchMock()).toHaveBeenCalledTimes(1);
   });
 
   it.each([401, 403, 429, 503])('does not upload after a delivery %s', async (status) => {
@@ -196,6 +239,121 @@ describe('handleImageRequest', () => {
       expect(r2Keys('get')).toEqual([`${CACHE_KEY_PREFIX}/v2/${id}/2048x0`]);
     }
   );
+
+  it('accepts an upload conflict after a concurrent request has created the same image', async () => {
+    const requestUrl = 'https://worker.dev/ridge.png';
+    const imageDetails = `${IMAGES_API}/ridge`;
+    let lookups = 0;
+    let uploads = 0;
+    let finishFirst!: () => void;
+    const bothUploadsStarted = new Promise<void>((resolve) => { finishFirst = resolve; });
+    fetchMock().mockImplementation(async (input: RequestInfo, init?: RequestInit) => {
+      const url = String(input);
+      if (url === variantUrl('ridge', '2048x0')) {
+        return new Response('missing variant', { status: 404 });
+      }
+      if (url === imageDetails) {
+        lookups++;
+        if (lookups <= 2) {
+          return missingImage();
+        }
+        return Response.json({ success: true, result: { id: 'ridge' } });
+      }
+      if (url === IMAGES_API && init?.method === 'POST') {
+        uploads++;
+        if (uploads === 1) {
+          await bothUploadsStarted;
+          return Response.json({ success: true });
+        }
+        finishFirst();
+        return Response.json({ success: false }, { status: 409 });
+      }
+      throw new Error(`Unexpected fetch in test: ${url}`);
+    });
+
+    const responses = await Promise.all([requestUrl, requestUrl].map((url) =>
+      worker.fetch(new Request(url), mockEnv)
+    ));
+
+    expect(responses.map((response) => response.status)).toEqual([302, 302]);
+    expect(responses.map((response) => response.headers.get('Location'))).toEqual([
+      'https://mock-public.com/ridge.png', 'https://mock-public.com/ridge.png',
+    ]);
+    expect(lookups).toBe(3);
+    expect(uploads).toBe(2);
+  });
+
+  it.each([
+    ['image still missing', () => missingImage()],
+    ['generic 404', () => new Response('Not Found', { status: 404 })],
+    ['another image', () => Response.json({ success: true, result: { id: 'other' } })],
+    ['a pending draft', () => Response.json({ success: true, result: { id: 'ridge', draft: true } })],
+  ] as const)('leaves an upload conflict visible when the recheck reports %s', async (_label, details) => {
+    fetchMock().mockResolvedValueOnce(new Response('missing variant', { status: 404 }))
+      .mockResolvedValueOnce(missingImage())
+      .mockResolvedValueOnce(new Response('conflict', { status: 409 }))
+      .mockResolvedValueOnce(details());
+
+    const response = await worker.fetch(new Request('https://worker.dev/ridge.png'), mockEnv);
+
+    expect(response.status).toBe(409);
+    expect(response.headers.get('Location')).toBeNull();
+    expect(fetchMock()).toHaveBeenCalledTimes(4);
+  });
+
+  it('preserves the original upload conflict if the metadata lookup fails', async () => {
+    fetchMock().mockResolvedValueOnce(new Response('missing variant', { status: 404 }))
+      .mockResolvedValueOnce(missingImage())
+      .mockResolvedValueOnce(new Response('conflict', { status: 409 }))
+      .mockResolvedValueOnce(new Response('temporarily unavailable', { status: 503 }));
+
+    const response = await worker.fetch(new Request('https://worker.dev/ridge.png'), mockEnv);
+
+    expect(response.status).toBe(409);
+    expect(response.headers.get('Location')).toBeNull();
+    expect(console.error).toHaveBeenCalledWith(
+      'Error confirming image after upload conflict:',
+      { imageId: 'ridge', error: expect.objectContaining({ status: 503 }) }
+    );
+  });
+
+  it('can confirm the image when the conflict body cannot be read', async () => {
+    const failure = new Error('conflict body interrupted');
+    const body = new ReadableStream({
+      start(controller) { controller.error(failure); },
+    });
+    fetchMock().mockResolvedValueOnce(new Response('missing variant', { status: 404 }))
+      .mockResolvedValueOnce(missingImage())
+      .mockResolvedValueOnce(new Response(body, { status: 409 }))
+      .mockResolvedValueOnce(Response.json({ success: true, result: { id: 'ridge' } }));
+
+    const response = await worker.fetch(new Request('https://worker.dev/ridge.png'), mockEnv);
+
+    expect(response.status).toBe(302);
+    expect(response.headers.get('Location')).toBe('https://mock-public.com/ridge.png');
+    expect(console.error).toHaveBeenCalledWith(
+      'Error reading image upload response:',
+      { imageId: 'ridge', status: 409, error: failure }
+    );
+  });
+
+  it('logs unreadable details without replacing the upload conflict', async () => {
+    const body = new ReadableStream({
+      start(controller) { controller.error(new TypeError('details body interrupted')); },
+    });
+    fetchMock().mockResolvedValueOnce(new Response('missing variant', { status: 404 }))
+      .mockResolvedValueOnce(missingImage())
+      .mockResolvedValueOnce(new Response('conflict', { status: 409 }))
+      .mockResolvedValueOnce(new Response(body, { status: 200 }));
+
+    const response = await worker.fetch(new Request('https://worker.dev/ridge.png'), mockEnv);
+
+    expect(response.status).toBe(409);
+    expect(console.error).toHaveBeenCalledWith(
+      'Error reading image details response:',
+      { imageId: 'ridge', status: 200, errorType: 'TypeError' }
+    );
+  });
 
   it('should handle CloudflareApiError when the variant is missing and the upload from source fails', async () => {
     routeFetch({ variantOk: false, uploadOk: false });
@@ -266,12 +424,49 @@ describe('handleImageRequest', () => {
 
     routeFetch({ variantOk: true });
     fetchMock().mockClear();
-    // Model the public route stripping its configured prefix and decoding unreserved characters.
-    location.pathname = decodeURI(location.pathname.slice('/images'.length));
+    // Cloudflare can decode unreserved characters while retaining the public prefix.
+    location.pathname = decodeURI(location.pathname);
     const redirected = await worker.fetch(new Request(location), mockEnv);
 
     expect(redirected.status).toBe(200);
     expect(fetchedUrls()).toEqual([originalVariantUrl]);
+  });
+
+  it('keeps the redirect prefix single for a request already on the public URL', async () => {
+    mockEnv.LIVE_PUBLIC_DOMAIN = 'https://mock-public.com/%69mages/';
+    routeFetch({ variantOk: false, uploadOk: true });
+
+    const response = await worker.fetch(new Request('https://mock-public.com/images/ridge.png'), mockEnv);
+
+    expect(response.status).toBe(302);
+    expect(new URL(decodeURI(response.headers.get('Location')!)).pathname).toBe('/images/ridge.png');
+    expect(fetchedUrls()[0]).toBe(variantUrl('ridge', '2048x0'));
+    const form = fetchMock().mock.calls[2][1].body as FormData;
+    expect(form.get('url')).toBe('https://mock-source.com/ridge.png');
+  });
+
+  it('only strips the public mount from requests below it', async () => {
+    mockEnv.LIVE_PUBLIC_DOMAIN = 'https://mock-public.com/ridge.png';
+    routeFetch({ variantOk: true });
+
+    const response = await worker.fetch(new Request(mockEnv.LIVE_PUBLIC_DOMAIN), mockEnv);
+
+    expect(response.status).toBe(200);
+    expect(fetchedUrls()).toEqual([variantUrl('ridge', '2048x0')]);
+  });
+
+  it('stops before uploading if a direct deployment uses an invalid public mount', async () => {
+    mockEnv.LIVE_PUBLIC_DOMAIN = 'https://mock-public.com/a%2Fb/';
+    routeFetch({ variantOk: false, uploadOk: true });
+
+    const response = await worker.fetch(new Request('https://worker.dev/ridge.png'), mockEnv);
+
+    expect(response.status).toBe(500);
+    expect(fetchMock()).toHaveBeenCalledTimes(2);
+    expect(console.error).toHaveBeenCalledWith(
+      'Error processing request:',
+      expect.objectContaining({ message: 'LIVE_PUBLIC_DOMAIN has an invalid public path prefix' })
+    );
   });
 
   it.each(['/north%2Fridge.png', '/north%5Cridge.png', '/bad%zz.png'])(
@@ -483,6 +678,18 @@ describe('handleImageRequest', () => {
     beforeEach(() => {
       mockEnv.CACHE_PURGE_TOKEN = cachePurgeToken;
       Object.assign(mockEnv.R2_IMAGES_BUCKET, { list: jest.fn(), delete: jest.fn() });
+      const markers = new Map<string, Record<string, string>>();
+      (mockEnv.R2_IMAGES_BUCKET.head as jest.Mock).mockImplementation(async (key: string) => {
+        const customMetadata = markers.get(key);
+        return customMetadata ? { customMetadata } : null;
+      });
+      (mockEnv.R2_IMAGES_BUCKET.put as jest.Mock).mockImplementation(async (
+        key: string, _value: unknown, options?: R2PutOptions,
+      ) => {
+        if (options?.customMetadata?.generation) {
+          markers.set(key, options.customMetadata);
+        }
+      });
     });
 
     it('answers /robots.txt with an empty 200', async () => {
@@ -525,6 +732,8 @@ describe('handleImageRequest', () => {
 
       expect(response.status).toBe(401);
       expect(response.headers.get('WWW-Authenticate')).toBe('Bearer');
+      expect(mockEnv.R2_IMAGES_BUCKET.head).not.toHaveBeenCalled();
+      expect(mockEnv.R2_IMAGES_BUCKET.put).not.toHaveBeenCalled();
       expect(bucket().list).not.toHaveBeenCalled();
       expect(bucket().delete).not.toHaveBeenCalled();
     });
@@ -576,6 +785,80 @@ describe('handleImageRequest', () => {
       expect(bucket().delete).not.toHaveBeenCalled();
     });
 
+    it('can clean up retired variants on retry after R2 fails to delete them', async () => {
+      const oldKey = `${CACHE_KEY_PREFIX}/v2/ridge/2048x0`;
+      bucket().list.mockImplementation(async ({ prefix }) => ({
+        objects: oldKey.startsWith(prefix) ? [{ key: oldKey }] : [],
+        truncated: false,
+      }));
+      bucket().delete.mockRejectedValueOnce(new Error('R2 delete unavailable'));
+
+      expect((await purge('/ridge.png')).status).toBe(500);
+      expect((await purge('/ridge.png')).status).toBe(200);
+      expect(bucket().delete.mock.calls).toEqual([[[oldKey]], [[oldKey]]]);
+    });
+
+    it('keeps variants filled after a concurrent purge published a newer generation', async () => {
+      const activeGeneration = '8c8fdb07-6ef7-4af4-9c51-80356610c506';
+      const previousGeneration = '82e71315-d19f-4225-b0a2-88fa6ae2cc05';
+      const prefix = `${CACHE_KEY_PREFIX}/v2/ridge/`;
+      const activeKey = `${prefix}${activeGeneration}/2048x0`;
+      const retiredKey = `${prefix}${previousGeneration}/2048x0`;
+      bucket().list.mockImplementationOnce(async () => {
+        (mockEnv.R2_IMAGES_BUCKET.head as jest.Mock).mockResolvedValueOnce({
+          customMetadata: { generation: activeGeneration },
+        });
+        return { objects: [{ key: retiredKey }, { key: activeKey }], truncated: false };
+      });
+
+      expect((await purge('/ridge.png')).status).toBe(200);
+      expect(bucket().delete.mock.calls).toEqual([[[retiredKey]]]);
+    });
+
+    it('does not serve a cache fill that finishes after a successful purge', async () => {
+      const objects = new Map<string, { body: string; customMetadata?: Record<string, string> }>();
+      Object.assign(mockEnv.R2_IMAGES_BUCKET, {
+        head: jest.fn(async (key: string) => objects.get(key) ?? null),
+        get: jest.fn(async (key: string) => {
+          const value = objects.get(key);
+          return value ? { ...value, uploaded: new Date(), writeHttpMetadata() {} } : null;
+        }),
+        put: jest.fn(async (key: string, value: ArrayBuffer | string, options?: R2PutOptions) => {
+          const body = typeof value === 'string' ? value : new TextDecoder().decode(value);
+          objects.set(key, { body, customMetadata: options?.customMetadata });
+          return { key };
+        }),
+        list: jest.fn().mockResolvedValue({ objects: [], truncated: false }),
+      });
+
+      let finishDelivery!: (response: Response) => void;
+      const oldVariant = new Promise<Response>((resolve) => { finishDelivery = resolve; });
+      let signalStart!: () => void;
+      const deliveryStarted = new Promise<void>((resolve) => { signalStart = resolve; });
+      fetchMock().mockImplementationOnce(() => {
+        signalStart();
+        return oldVariant;
+      }).mockResolvedValueOnce(new Response('new variant'));
+
+      const request = () => new Request('https://worker.dev/ridge.png');
+      const pending = workerFetch(request());
+      await deliveryStarted;
+      try {
+        expect((await purge('/ridge.png')).status).toBe(200);
+      } finally {
+        finishDelivery(new Response('old variant'));
+        await pending;
+      }
+
+      const refreshed = await workerFetch(request());
+      expect(await refreshed.text()).toBe('new variant');
+      expect(refreshed.headers.get('x-r2-cache')).toBe('MISS');
+      const cached = await workerFetch(request());
+      expect(await cached.text()).toBe('new variant');
+      expect(cached.headers.get('x-r2-cache')).toBe('HIT');
+      expect(fetchMock()).toHaveBeenCalledTimes(2);
+    });
+
     it('purges a nested path without touching its former flattened cache prefix', async () => {
       routeFetch({ variantOk: true });
       const response = await workerFetch(new Request('https://worker.dev/north/ridge-200x150.png'));
@@ -592,6 +875,29 @@ describe('handleImageRequest', () => {
       expect(bucket().delete).toHaveBeenCalledWith([writtenKey]);
     });
 
+    it('purges the same cache entry on the public path and leaves that path intact on other hosts', async () => {
+      mockEnv.LIVE_PUBLIC_DOMAIN = 'https://mock-public.com/images';
+      routeFetch({ variantOk: true });
+      await workerFetch(new Request('https://worker.dev/images/ridge.png'));
+      await workerFetch(new Request('https://mock-public.com/images/ridge.png'));
+      await workerFetch(new Request('https://mock-public.com/images-old/ridge.png'));
+
+      expect(fetchedUrls()[1]).toBe(variantUrl('ridge', '2048x0'));
+      expect(fetchedUrls()[0]).not.toBe(fetchedUrls()[1]);
+      expect(fetchedUrls()[2]).not.toBe(fetchedUrls()[1]);
+      const key = `${CACHE_KEY_PREFIX}/v2/ridge/2048x0`;
+      bucket().list.mockResolvedValueOnce({ objects: [{ key }], truncated: false });
+
+      const response = await workerFetch(new Request('https://mock-public.com/images/ridge.png', {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${cachePurgeToken}` },
+      }));
+
+      expect(response.status).toBe(200);
+      expect(bucket().list).toHaveBeenCalledWith(expect.objectContaining({ prefix: `${CACHE_KEY_PREFIX}/v2/ridge/` }));
+      expect(bucket().delete).toHaveBeenCalledWith([key]);
+    });
+
     it('rejects a DELETE without a parsable image URL', async () => {
       const response = await purge('/');
 
@@ -600,7 +906,7 @@ describe('handleImageRequest', () => {
       expect(bucket().list).not.toHaveBeenCalled();
     });
 
-    it('returns 500 and logs the prefix when R2 fails during a DELETE', async () => {
+    it('returns 500 and logs the image and cache prefix when R2 fails during a DELETE', async () => {
       bucket().list.mockRejectedValueOnce(new Error('R2 unavailable'));
 
       const response = await purge('/hill-view.png');
@@ -608,7 +914,7 @@ describe('handleImageRequest', () => {
       expect(response.status).toBe(500);
       expect(console.error).toHaveBeenCalledWith(
         'Error deleting variants:',
-        expect.objectContaining({ prefix: `${CACHE_KEY_PREFIX}/v2/hill-view/` })
+        expect.objectContaining({ imageId: 'hill-view', cachePrefix: CACHE_KEY_PREFIX })
       );
     });
 

@@ -2,6 +2,7 @@ import { Env, ParsedImageUrl } from './types';
 import { RateLimiter } from './rateLimiter';
 import { CONFIG } from './config';
 import { cacheStrategy } from './cacheStrategy';
+import { activeVariantPrefix, purgeCachedVariants } from './imageCache';
 import { CloudflareApiError, isImageMissing, uploadToCloudflareImages } from './cloudflareImages';
 
 // These Cloudflare Images v1 routes share the image-details URL namespace.
@@ -18,6 +19,36 @@ function canonicalImagePath(path: string): string | null {
   } catch {
     return null;
   }
+}
+
+function publicMountPrefix(url: URL): string | null {
+  const path = url.pathname.slice(1).replace(/\/+$/, '');
+  return path ? canonicalImagePath(path) : '';
+}
+
+function imageRequestPath(url: URL, publicDomain: string): string {
+  let publicUrl: URL;
+  try {
+    publicUrl = new URL(publicDomain);
+  } catch {
+    return url.pathname;
+  }
+  if (url.origin !== publicUrl.origin) {
+    return url.pathname;
+  }
+
+  const prefix = publicMountPrefix(publicUrl);
+  if (!prefix) {
+    return url.pathname;
+  }
+
+  const segments = url.pathname.slice(1).split('/');
+  const prefixLength = prefix.split('/').length;
+  const leading = canonicalImagePath(segments.slice(0, prefixLength).join('/'));
+  if (segments.length <= prefixLength || leading !== prefix) {
+    return url.pathname;
+  }
+  return '/' + segments.slice(prefixLength).join('/');
 }
 
 async function parseImageUrl(pathname: string): Promise<ParsedImageUrl | null> {
@@ -60,11 +91,6 @@ function appendImagePath(base: string, path: string): string {
   return url.href;
 }
 
-function imageCachePrefix(prefix: string, id: string): string {
-  // Entries from older Workers may contain unmodified uploads under any variant key.
-  return `${prefix}/v2/${id}/`;
-}
-
 /**
  * Handles an image request.
  * @param {Request} request - The incoming request.
@@ -77,7 +103,8 @@ export async function handleImageRequest(request: Request, env: Env): Promise<Re
   const CLOUDFLARE_IMAGE_EXTENSIONS = ['png', 'jpg', 'jpeg', 'jfif', 'gif', 'webp', 'avif', 'heic', 'heif', 'tif', 'tiff', 'svg'];
 
   const url = new URL(request.url);
-  const parsedImage = await parseImageUrl(url.pathname);
+  const imagePath = imageRequestPath(url, env.LIVE_PUBLIC_DOMAIN);
+  const parsedImage = await parseImageUrl(imagePath);
   const bucket = env.R2_IMAGES_BUCKET;
 
   if (!parsedImage) {
@@ -93,8 +120,6 @@ export async function handleImageRequest(request: Request, env: Env): Promise<Re
   }
 
   
-  const cacheKey = `${imageCachePrefix(env.CACHE_KEY_PREFIX, id)}${variant}`;
-
   try {
     if(env.RATELIMIT_ENABLED) {
       if (!await RateLimiter.allowRequest(request, env)) {
@@ -102,7 +127,9 @@ export async function handleImageRequest(request: Request, env: Env): Promise<Re
       }
     }
 
-    const cachedImage = await cacheStrategy.get(bucket, cacheKey);
+    const prefix = await activeVariantPrefix(bucket, env.CACHE_KEY_PREFIX, id);
+    const cacheKey = prefix ? prefix + variant : null;
+    const cachedImage = cacheKey ? await cacheStrategy.get(bucket, cacheKey) : null;
     if (cachedImage) {
       return createImageResponse(cachedImage, true);
     }
@@ -110,16 +137,23 @@ export async function handleImageRequest(request: Request, env: Env): Promise<Re
     const imageResponse = await fetch(`${CONFIG.IMAGE_DELIVERY_URL}/${env.ACCOUNT_HASH}/${id}/${variant}`);
 
     if (imageResponse.ok) {
-      await cacheStrategy.set(bucket, cacheKey, imageResponse.clone());
+      if (cacheKey) {
+        await cacheStrategy.set(bucket, cacheKey, imageResponse.clone());
+      }
       return createImageResponse(imageResponse, false);
     }
 
     // No fallback to the original upload (`/images/v1/<id>/blob`) on a failed
     // variant: it returns the uploaded bytes unmodified.
     if (env.UPLOAD_FROM_SOURCE && imageResponse.status === 404 && await isImageMissing(env, id)) {
+      const publicUrl = new URL(env.LIVE_PUBLIC_DOMAIN);
+      if (!/^https?:$/.test(publicUrl.protocol) || publicMountPrefix(publicUrl) === null) {
+        throw new Error('LIVE_PUBLIC_DOMAIN has an invalid public path prefix');
+      }
+      const location = appendImagePath(publicUrl.href, imagePath.slice(1));
       const sourceUrl = appendImagePath(env.LIVE_SOURCE_URL, `${originalPath}.${extension}`);
       await uploadToCloudflareImages(env, sourceUrl, id);
-      return Response.redirect(appendImagePath(env.LIVE_PUBLIC_DOMAIN, url.pathname.slice(1)), 302);
+      return Response.redirect(location, 302);
     }
 
     throw new CloudflareApiError('Failed to fetch image variant', imageResponse.status, await imageResponse.text());
@@ -181,14 +215,14 @@ async function purgeTokenMatches(request: Request, secret: string): Promise<bool
 }
 
 /**
- * Deletes every cached R2 variant of an image, so the next GET fetches the
- * variant from Cloudflare Images again instead of serving a year-old R2 copy.
+ * Invalidates the cached R2 variants of an image, so the next GET fetches the
+ * variant from Cloudflare Images again.
  * It clears only the R2 cache: call it after the image in Cloudflare Images has
  * been replaced. It does not read the source, so a changed source file alone
  * is not picked up.
  * @param {Request} request - The incoming DELETE request.
  * @param {Env} env - The environment variables.
- * @returns {Promise<Response>} 200 once every variant under the image id is gone.
+ * @returns {Promise<Response>} 200 once the active variants have been invalidated and their cleanup has run.
  */
 export async function handleDeleteRequest(request: Request, env: Env): Promise<Response> {
   if (!env.CACHE_PURGE_TOKEN) {
@@ -202,28 +236,17 @@ export async function handleDeleteRequest(request: Request, env: Env): Promise<R
     });
   }
 
-  const parsedImage = await parseImageUrl(new URL(request.url).pathname);
+  const url = new URL(request.url);
+  const parsedImage = await parseImageUrl(imageRequestPath(url, env.LIVE_PUBLIC_DOMAIN));
   if (!parsedImage || !parsedImage.id) {
     return new Response('Invalid image URL', { status: 400 });
   }
 
-  // Use the same namespace as GET. The trailing slash isolates the image ID.
-  const prefix = imageCachePrefix(env.CACHE_KEY_PREFIX, parsedImage.id);
-
   try {
-    let cursor: string | undefined;
-    do {
-      const listed = await env.R2_IMAGES_BUCKET.list({ prefix, cursor });
-      const keys = listed.objects.map((object) => object.key);
-      if (keys.length > 0) {
-        await env.R2_IMAGES_BUCKET.delete(keys);
-      }
-      cursor = listed.truncated ? listed.cursor : undefined;
-    } while (cursor);
-
+    await purgeCachedVariants(env.R2_IMAGES_BUCKET, env.CACHE_KEY_PREFIX, parsedImage.id);
     return new Response('All variants deleted successfully', { status: 200 });
   } catch (error) {
-    console.error('Error deleting variants:', { prefix, error });
+    console.error('Error deleting variants:', { imageId: parsedImage.id, cachePrefix: env.CACHE_KEY_PREFIX, error });
     return new Response('Internal Server Error', { status: 500 });
   }
 }

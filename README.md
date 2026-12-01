@@ -87,6 +87,8 @@ enabled. The new limiter does not use or migrate the old KV counters.
 
 The configuration scripts require `WORKER_NAME`, `BUCKET`, `ACCOUNT_ID`,
 `ACCOUNT_HASH`, `CACHE_KEY_PREFIX`, `LIVE_SOURCE_URL` and `LIVE_PUBLIC_DOMAIN`.
+An R2 bucket name uses 3–63 lowercase letters, digits or hyphens and starts
+and ends with a letter or digit.
 Use an absolute HTTP or HTTPS URL for both URL settings. Set the optional
 `UPLOAD_FROM_SOURCE` and `RATELIMIT_ENABLED` switches to `true` or `false`.
 An unset or blank switch leaves the corresponding feature disabled.
@@ -114,6 +116,14 @@ The first request uses `2048x0`. For a `-WxH` suffix, the Worker uses the
 Cloudflare Images variant named `WxH`, such as `400x300` in the second request.
 When source uploads are enabled and the image is missing, both examples use
 `north/ridge.png` under the configured source URL.
+
+If `LIVE_PUBLIC_DOMAIN` includes a directory such as
+`https://cdn.example.com/images/`, that directory is a public mount point.
+On that origin, the Worker removes the prefix from GET and DELETE paths
+before looking up the image. Upload redirects include the prefix once.
+Route the full pathname to the Worker. If a proxy previously stripped the
+mount point, update that route so image paths starting with the same directory
+keep their identity. Use ordinary path segments separated by single slashes.
 
 ### Image IDs and migration
 
@@ -159,7 +169,7 @@ https://cdn.example.com/id-400x300.extension
 
 **Other requests:**
 
-- `DELETE /<id>.<ext>` removes every cached R2 variant of that image (`<CACHE_KEY_PREFIX>/v2/<id>/*`). It clears only the R2 cache: the next GET fetches the variant from Cloudflare Images again. Use it after the image in Cloudflare Images has been replaced or its variants changed. While Cloudflare Images still holds the image, a GET does not read `LIVE_SOURCE_URL`, so a changed source file is not picked up by a purge alone.
+- `DELETE /<id>.<ext>` switches that image to a new cache generation and removes variants found in inactive generations. New requests use only the active generation, even if an earlier GET finishes writing after the purge. If cleanup fails, another DELETE can remove the remaining objects. Use purge after the image in Cloudflare Images has been replaced or its variants changed. While Cloudflare Images still holds the image, a GET does not read `LIVE_SOURCE_URL`, so a changed source file is not picked up by a purge alone.
 - `GET /robots.txt` returns an empty 200.
 
 Other methods on `/robots.txt` return 405 with `Allow: GET`.
@@ -168,6 +178,13 @@ Other methods on `/robots.txt` return 405 with `Allow: GET`.
 cache objects may contain original uploads with metadata even under numeric variant keys.
 The first request for each variant after upgrading fetches it from Cloudflare Images and
 warms the new cache. Legacy objects remain in R2 until you remove them separately.
+
+The Worker looks up a generation marker in R2 for each image request. Keep
+`<CACHE_KEY_PREFIX>/cache-generations/v2/` out of lifecycle expiration so a
+purged generation cannot become active again. Late writes to older generations
+remain under `<CACHE_KEY_PREFIX>/v2/` and are eligible for lifecycle cleanup.
+Workers running a version from before generation-aware purges can still read
+those late writes during a gradual deployment or rollback.
 
 ### R2 cache retention
 

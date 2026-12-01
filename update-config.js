@@ -30,6 +30,17 @@ function readBoolean(env, name) {
   throw new Error(name + ' must be true or false');
 }
 
+function validPublicMount(pathname) {
+  const path = pathname.replace(/\/+$/, '');
+  try {
+    // Validate percent escapes without interpreting escaped slashes as separators.
+    decodeURI(path);
+    return !/\/\/|%2f|%5c/i.test(path);
+  } catch {
+    return false;
+  }
+}
+
 function validateConfig(env) {
   const config = {};
   for (const [name] of REQUIRED_FIELDS) {
@@ -40,13 +51,21 @@ function validateConfig(env) {
     config[name] = value;
   }
 
+  if (!/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(config.BUCKET)) {
+    throw new Error('BUCKET must be a valid R2 bucket name: 3–63 lowercase letters, digits or hyphens, starting and ending with a letter or digit');
+  }
+
   for (const [name, example] of Object.entries(EXAMPLE_URLS)) {
     const value = config[name];
     if (!/^https?:\/\//i.test(value) || !URL.canParse(value)) {
       throw new Error(name + ' must be an absolute HTTP(S) URL');
     }
-    if (new URL(value).href.replace(/\/+$/, '') === example) {
+    const url = new URL(value);
+    if (url.href.replace(/\/+$/, '') === example) {
       throw new Error(name + ' must replace the example URL');
+    }
+    if (name === 'LIVE_PUBLIC_DOMAIN' && !validPublicMount(url.pathname)) {
+      throw new Error('LIVE_PUBLIC_DOMAIN has an invalid public path prefix');
     }
   }
 

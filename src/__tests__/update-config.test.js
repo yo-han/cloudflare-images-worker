@@ -89,6 +89,16 @@ describe('renderWranglerToml', () => {
     expect(() => renderWranglerToml(template, { ...baseEnv, [key]: value })).toThrow(message);
   });
 
+  it.each(['Invalid Bucket', 'ab', '-images', 'images-', 'images_backup', 'a'.repeat(64)])(
+    'rejects invalid R2 bucket name %s',
+    (bucket) => expect(() => renderWranglerToml(template, { ...baseEnv, BUCKET: bucket }))
+      .toThrow('BUCKET must be a valid R2 bucket name')
+  );
+
+  it.each(['a-b', 'a'.repeat(63)])('accepts R2 bucket name %s at the length boundary', (bucket) => {
+    expect(renderWranglerToml(template, { ...baseEnv, BUCKET: bucket })).toContain(`bucket_name = "${bucket}"`);
+  });
+
   it.each([undefined, ''])('keeps optional switches disabled when their value is %p', (value) => {
     const toml = renderWranglerToml(template, {
       ...baseEnv,
@@ -100,6 +110,12 @@ describe('renderWranglerToml', () => {
     expect(toml).toContain('RATELIMIT_ENABLED = false');
     expect(toml).toContain('UPLOAD_FROM_SOURCE = false');
     expect(toml).not.toContain('[[ratelimits]]');
+  });
+
+  it.each(['/a//b', '/a%2Fb', '/a%5Cb', '/bad%zz'])('rejects invalid public mount %s', (mount) => {
+    expect(() => renderWranglerToml(template, {
+      ...baseEnv, LIVE_PUBLIC_DOMAIN: `https://images.example${mount}`,
+    })).toThrow('LIVE_PUBLIC_DOMAIN has an invalid public path prefix');
   });
 
   it('writes literal values containing TOML quotes, backslashes and replacement characters', () => {
