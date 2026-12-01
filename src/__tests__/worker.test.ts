@@ -153,6 +153,26 @@ describe('handleImageRequest', () => {
     expect(mockEnv.R2_IMAGES_BUCKET.get).toHaveBeenCalled();
   });
 
+  it('serves the Cloudflare variant when R2 cannot store it', async () => {
+    const failure = new Error('R2 write unavailable');
+    (mockEnv.R2_IMAGES_BUCKET.put as jest.Mock).mockRejectedValueOnce(failure);
+    fetchMock().mockResolvedValueOnce(new Response(VARIANT_BYTES, {
+      headers: { 'Content-Type': 'image/png', 'Cache-Control': 'max-age=300' },
+    }));
+
+    const response = await worker.fetch(new Request('https://worker.dev/ridge.png'), mockEnv);
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Content-Type')).toBe('image/png');
+    expect(response.headers.get('Cache-Control')).toBe('max-age=300');
+    expect(response.headers.get('x-r2-cache')).toBe('MISS');
+    expect(await response.text()).toBe(VARIANT_BYTES);
+    expect(console.error).toHaveBeenCalledWith('Error caching image variant:', {
+      key: `${CACHE_KEY_PREFIX}/v2/ridge/2048x0`, error: failure,
+    });
+    expect(fetchMock()).toHaveBeenCalledTimes(1);
+  });
+
   it.each([401, 403, 429, 503])('does not upload after a delivery %s', async (status) => {
     fetchMock().mockResolvedValueOnce(new Response('delivery error', { status }))
       .mockResolvedValueOnce(new Response('unexpected upload', { status: 409 }));
