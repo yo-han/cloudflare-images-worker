@@ -69,6 +69,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          fetch-depth: 0
           persist-credentials: false
       - if: env.PM == 'pnpm'
         uses: pnpm/action-setup@v6
@@ -79,13 +80,17 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version-file: ${{ needs.project.outputs.path }}/.nvmrc
-      - name: Install
+      - name: Install, also in direct subfolders with their own lockfile
         run: |
           case "$PM" in
-            pnpm) pnpm install --frozen-lockfile ;;
-            npm) npm ci ;;
-            bun) bun install --frozen-lockfile ;;
+            pnpm) lock=pnpm-lock.yaml; install='pnpm install --frozen-lockfile' ;;
+            npm) lock=package-lock.json; install='npm ci' ;;
+            bun) lock=bun.lock; install='bun install --frozen-lockfile' ;;
           esac
+          $install
+          for nested in */"$lock"; do
+            if [ -f "$nested" ]; then (cd "$(dirname "$nested")" && $install); fi
+          done
       - name: Format (Prettier)
         run: $PM run format:check
       - name: Lint (ESLint)
@@ -117,13 +122,23 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version-file: ${{ needs.project.outputs.path }}/.nvmrc
-      - name: Audit the dependencies
+      - name: Audit the dependencies, also of direct subfolders with their own lockfile
         run: |
           case "$PM" in
-            pnpm) pnpm audit --prod ;;
-            npm) npm audit --omit=dev ;;
-            bun) bun audit --prod ;;
+            pnpm) lock=pnpm-lock.yaml; audit='pnpm audit --prod' ;;
+            npm) lock=package-lock.json; audit='npm audit --omit=dev' ;;
+            bun) lock=bun.lock; audit='bun audit --prod' ;;
           esac
+          status=0
+          echo "Auditing ."
+          $audit || status=1
+          for nested in */"$lock"; do
+            if [ -f "$nested" ]; then
+              echo "Auditing $(dirname "$nested")"
+              (cd "$(dirname "$nested")" && $audit) || status=1
+            fi
+          done
+          exit "$status"
 
   gitleaks:
     if: (github.event_name == 'pull_request' && !github.event.pull_request.draft) || github.ref_name == github.event.repository.default_branch
