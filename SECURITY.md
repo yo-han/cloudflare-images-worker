@@ -7,7 +7,7 @@ We take the security of our project seriously. If you have discovered a security
 **Please do the following:**
 
 1. **Do not** create a public GitHub issue for the vulnerability.
-2. Email your findings to [security.github@johankuijt.com](mailto:security.github@johankuijt.com). 
+2. Email your findings to [security.github@johankuijt.com](mailto:security.github@johankuijt.com).
 3. Provide as much information about the vulnerability as possible, including:
    - A description of the vulnerability
    - Steps to reproduce the issue
