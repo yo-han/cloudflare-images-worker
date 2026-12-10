@@ -28,8 +28,8 @@ export interface CloudflareImageResponse {
     variants: string[];
   };
   success: boolean;
-  errors: any[];
-  messages: any[];
+  errors: unknown[];
+  messages: unknown[];
 }
 
 /**

@@ -1,0 +1,6 @@
+# Copies of the shared templates in yo-han/dotfiles (templates/review, templates/ci).
+# They must stay byte for byte equal to the template, so Prettier leaves them alone.
+.github/workflows/ci-node.yml
+.github/workflows/review.yml
+.github/workflows/review-tests.yml
+tools/review/

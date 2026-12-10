@@ -27,7 +27,7 @@ function canonicalImagePath(path: string): string | null {
           !segment ||
           segment === "." ||
           segment === ".." ||
-          /[\/\\]/.test(segment),
+          /[/\\]/.test(segment),
       )
     ) {
       return null;
@@ -241,7 +241,7 @@ function createImageResponse(
   isCacheHit: boolean,
 ): Response {
   let headers = new Headers();
-  let body: BodyInit | null = null;
+  let body: BodyInit | null;
   let status = 200;
 
   if (response instanceof Response) {
