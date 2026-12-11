@@ -22,7 +22,7 @@ jobs:
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: '24'
+          node-version: "24"
           cache: npm
 
       - name: Install dependencies
@@ -41,14 +41,14 @@ jobs:
         env:
           # Dummy bindings for the config template. The build never deploys.
           WORKER_NAME: ci-images-worker
-          ACCOUNT_ID: '00000000000000000000000000000000'
+          ACCOUNT_ID: "00000000000000000000000000000000"
           ACCOUNT_HASH: ci
           LIVE_SOURCE_URL: https://origin.example.com/images/
           LIVE_PUBLIC_DOMAIN: https://images.example.com
           BUCKET: ci-images
           CACHE_KEY_PREFIX: ci
-          RATELIMIT_ENABLED: 'true'
-          RATE_LIMIT_NAMESPACE_ID: '1001'
-          UPLOAD_FROM_SOURCE: 'false'
-          WRANGLER_SEND_METRICS: 'false'
+          RATELIMIT_ENABLED: "true"
+          RATE_LIMIT_NAMESPACE_ID: "1001"
+          UPLOAD_FROM_SOURCE: "false"
+          WRANGLER_SEND_METRICS: "false"
         run: npm run build

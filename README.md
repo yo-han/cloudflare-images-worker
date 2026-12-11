@@ -8,7 +8,7 @@ To prevent exorbitant Cloudflare bills, I developed this worker after several un
 - On a cache miss, the Worker fetches the configured variant from Cloudflare Images and caches that response in R2.
 - If variant delivery returns 404 and the Images API confirms that the image is missing, the Worker can upload it from its configured live source URL. An existing image with an unavailable variant is not uploaded again.
 
-This approach significantly reduces the number of image transformations performed by Cloudflare, thereby minimizing costs while still leveraging Cloudflare's powerful image resizing capabilities. 
+This approach significantly reduces the number of image transformations performed by Cloudflare, thereby minimizing costs while still leveraging Cloudflare's powerful image resizing capabilities.
 
 ### Disclaimer
 
@@ -47,6 +47,7 @@ Before you begin, ensure you have met the following requirements:
 ## Installation
 
 1. Clone the repository:
+
    ```
    git clone https://github.com/yourusername/cloudflare-image-proxy-worker.git
    cd cloudflare-image-proxy-worker
@@ -60,6 +61,7 @@ Before you begin, ensure you have met the following requirements:
 ## Configuration
 
 1. Run the initialization script:
+
    ```
    npm run init
    ```

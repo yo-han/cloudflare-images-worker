@@ -1,0 +1,170 @@
+# CI for a Node project, from the shared template in dotfiles (templates/ci). Edit it there, not here:
+# dot status reports any difference. The folder comes from `node: <folder>` in .github/ci-dirs
+# (default: the repository root). Every tool runs with its own defaults.
+name: CI (Node)
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [main, develop]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-node-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  project:
+    if: (github.event_name == 'pull_request' && !github.event.pull_request.draft) || github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    outputs:
+      path: ${{ steps.find.outputs.path }}
+      manager: ${{ steps.find.outputs.manager }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Find the folder and the package manager
+        id: find
+        run: |
+          path=.
+          if [ -f .github/ci-dirs ]; then
+            named=$(sed -n 's/^node:[[:space:]]*//p' .github/ci-dirs)
+            if [ -n "$named" ]; then path=$named; fi
+          fi
+          if [ ! -f "$path/package.json" ]; then
+            echo "::error::No package.json in $path (set node: <folder> in .github/ci-dirs)"
+            exit 1
+          fi
+          if [ ! -f "$path/.nvmrc" ]; then
+            echo "::error::No .nvmrc in $path: the template reads the Node version from it"
+            exit 1
+          fi
+          locks=0
+          for lock in pnpm-lock.yaml package-lock.json bun.lock bun.lockb; do
+            if [ -f "$path/$lock" ]; then locks=$((locks + 1)); fi
+          done
+          if [ "$locks" -ne 1 ]; then
+            echo "::error::Expected exactly one lockfile in $path, found $locks"
+            exit 1
+          fi
+          if [ -f "$path/pnpm-lock.yaml" ]; then manager=pnpm
+          elif [ -f "$path/package-lock.json" ]; then manager=npm
+          else manager=bun
+          fi
+          echo "path=$path" >> "$GITHUB_OUTPUT"
+          echo "manager=$manager" >> "$GITHUB_OUTPUT"
+
+  checks:
+    needs: project
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ${{ needs.project.outputs.path }}
+    env:
+      PM: ${{ needs.project.outputs.manager }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - if: env.PM == 'pnpm'
+        uses: pnpm/action-setup@v6
+        with:
+          package_json_file: ${{ needs.project.outputs.path }}/package.json
+      - if: env.PM == 'bun'
+        uses: oven-sh/setup-bun@v2
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: ${{ needs.project.outputs.path }}/.nvmrc
+      - name: Install, also in direct subfolders with their own lockfile
+        run: |
+          case "$PM" in
+            pnpm) lock=pnpm-lock.yaml; install='pnpm install --frozen-lockfile' ;;
+            npm) lock=package-lock.json; install='npm ci' ;;
+            bun) lock=bun.lock; install='bun install --frozen-lockfile' ;;
+          esac
+          $install
+          for nested in */"$lock"; do
+            if [ -f "$nested" ]; then (cd "$(dirname "$nested")" && $install); fi
+          done
+      - name: Format (Prettier)
+        run: $PM run format:check
+      - name: Lint (ESLint)
+        run: $PM run lint
+      - name: Typecheck
+        if: hashFiles(format('{0}/tsconfig.json', needs.project.outputs.path)) != ''
+        run: $PM run typecheck
+      - name: Test
+        run: $PM run test
+
+  audit:
+    needs: project
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ${{ needs.project.outputs.path }}
+    env:
+      PM: ${{ needs.project.outputs.manager }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - if: env.PM == 'pnpm'
+        uses: pnpm/action-setup@v6
+        with:
+          package_json_file: ${{ needs.project.outputs.path }}/package.json
+      - if: env.PM == 'bun'
+        uses: oven-sh/setup-bun@v2
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: ${{ needs.project.outputs.path }}/.nvmrc
+      - name: Audit the dependencies, also of direct subfolders with their own lockfile
+        run: |
+          case "$PM" in
+            pnpm) lock=pnpm-lock.yaml; audit='pnpm audit --prod' ;;
+            npm) lock=package-lock.json; audit='npm audit --omit=dev' ;;
+            bun) lock=bun.lock; audit='bun audit --prod' ;;
+          esac
+          status=0
+          echo "Auditing ."
+          $audit || status=1
+          for nested in */"$lock"; do
+            if [ -f "$nested" ]; then
+              echo "Auditing $(dirname "$nested")"
+              (cd "$(dirname "$nested")" && $audit) || status=1
+            fi
+          done
+          exit "$status"
+
+  gitleaks:
+    if: (github.event_name == 'pull_request' && !github.event.pull_request.draft) || github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install gitleaks
+        env:
+          VERSION: 8.30.1
+          SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/gitleaks.tar.gz" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v$VERSION/gitleaks_${VERSION}_linux_x64.tar.gz"
+          echo "$SHA256  $RUNNER_TEMP/gitleaks.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/gitleaks.tar.gz" -C "$RUNNER_TEMP" gitleaks
+      - name: Scan the new commits
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          if [ -z "$BASE" ] || [ "$BASE" = 0000000000000000000000000000000000000000 ]; then
+            range=$HEAD
+          else
+            range="$BASE..$HEAD"
+          fi
+          "$RUNNER_TEMP/gitleaks" git --no-banner --redact --log-opts="$range" .

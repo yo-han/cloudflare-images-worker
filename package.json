@@ -10,6 +10,9 @@
     "build": "npm run update-config && wrangler deploy --dry-run --outdir=dist",
     "deploy": "npm run build && wrangler deploy",
     "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
     "test": "jest",
     "test:watch": "jest --watch",
     "test:coverage": "jest --coverage"
@@ -25,12 +28,17 @@
   "license": "MIT",
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261129.1",
+    "@eslint/js": "^10.0.1",
     "@types/jest": "^30.0.0",
     "@typescript/native": "npm:typescript@^7.0.2",
     "dotenv": "^18.0.10",
+    "eslint": "^10.16.0",
+    "globals": "^17.15.0",
     "jest": "^30.5.2",
+    "prettier": "^3.10.2",
     "ts-jest": "^29.4.15",
     "typescript": "npm:@typescript/typescript6@^6.0.2",
+    "typescript-eslint": "^8.75.0",
     "wrangler": "^4.169.1"
   },
   "overrides": {
